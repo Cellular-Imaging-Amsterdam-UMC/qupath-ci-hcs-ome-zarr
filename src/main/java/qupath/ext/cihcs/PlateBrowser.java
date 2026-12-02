@@ -30,7 +30,6 @@ final class PlateBrowser extends VBox {
     }
 
     private final QuPathGUI gui;
-    private final SplitMenuButton openPlateButton;
     private final Map<Path, TreeItem<Node>> plates = new LinkedHashMap<>();
     private final Map<String, HcsLabels.Overlay> overlays = new LinkedHashMap<>();
     private final Map<TreeItem<Node>, List<HcsPlate.Field>> loadedWells = new LinkedHashMap<>();
@@ -67,8 +66,7 @@ final class PlateBrowser extends VBox {
         setSpacing(8);
         HcsUi.style(this);
 
-        openPlateButton = HcsUi.plateChooser(gui.getStage(), this::selectedPlate, this::openPlate);
-        openPlateButton.setMaxWidth(Double.MAX_VALUE);
+        var openPlateButtons = HcsUi.plateChooser(gui.getStage(), this::selectedPlate, this::openPlate);
         mapButton.setDisable(true);
         mapButton.setOnAction(event -> showMap());
         typeButton.setDisable(true);
@@ -81,7 +79,7 @@ final class PlateBrowser extends VBox {
         closePlateButton.setDisable(true);
         closePlateButton.setOnAction(event -> closePlate());
         var plateActions = new FlowPane(7, 5, mapButton, closePlateButton, typeButton, calibrationButton);
-        var actions = new VBox(5, openPlateButton, plateActions);
+        var actions = new VBox(5, openPlateButtons, plateActions);
 
         tree.setShowRoot(false);
         tree.setMinHeight(100);
@@ -140,7 +138,7 @@ final class PlateBrowser extends VBox {
 
     Path selectedPlate() { return activePlate == null ? null : activePlate.root(); }
 
-    void choosePlate() { openPlateButton.fire(); }
+    void choosePlate() { HcsUi.chooseZarr(gui.getStage(), selectedPlate(), this::openPlate); }
 
     void chooseExperiment() { HcsUi.chooseExperiment(gui.getStage(), selectedPlate(), this::openPlate); }
 

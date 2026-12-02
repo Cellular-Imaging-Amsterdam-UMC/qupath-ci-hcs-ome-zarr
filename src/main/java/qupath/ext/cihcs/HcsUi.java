@@ -124,25 +124,27 @@ final class HcsUi {
         alert.show();
     }
 
-    static javafx.scene.control.SplitMenuButton plateChooser(Window owner,
+    static javafx.scene.layout.TilePane plateChooser(Window owner,
             java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen) {
-        var file = new javafx.scene.control.MenuItem(OPEN_PICO, icon("open", 18));
-        var button = new javafx.scene.control.SplitMenuButton(file);
-        file.setOnAction(event -> chooseExperiment(button.getScene() == null ? owner : button.getScene().getWindow(), root.get(), chosen));
-        button.setText(OPEN_ZARR);
-        button.setGraphic(icon("open", 18));
-        button.setMinWidth(Region.USE_PREF_SIZE);
-        button.setTooltip(new javafx.scene.control.Tooltip("Choose an OME-Zarr folder or use the arrow to open a Pico experiment file."));
-        button.setOnAction(event -> {
-            var chooser = new javafx.stage.DirectoryChooser();
-            chooser.setTitle(OPEN_ZARR);
-            var path = root.get();
-            if (path != null && path.getParent() != null && java.nio.file.Files.isDirectory(path.getParent()))
-                chooser.setInitialDirectory(path.getParent().toFile());
-            var selected = chooser.showDialog(button.getScene() == null ? owner : button.getScene().getWindow());
-            if (selected != null) chosen.accept(selected.toPath());
-        });
-        return button;
+        var zarr = button(OPEN_ZARR, "open");
+        var pico = button(OPEN_PICO, "open");
+        zarr.setMaxWidth(Double.MAX_VALUE);
+        pico.setMaxWidth(Double.MAX_VALUE);
+        zarr.setOnAction(event -> chooseZarr(zarr.getScene() == null ? owner : zarr.getScene().getWindow(), root.get(), chosen));
+        pico.setOnAction(event -> chooseExperiment(pico.getScene() == null ? owner : pico.getScene().getWindow(), root.get(), chosen));
+        var buttons = new javafx.scene.layout.TilePane(7, 5, zarr, pico);
+        buttons.setPrefColumns(2);
+        return buttons;
+    }
+
+    static void chooseZarr(Window owner, java.nio.file.Path root,
+                           java.util.function.Consumer<java.nio.file.Path> chosen) {
+        var chooser = new javafx.stage.DirectoryChooser();
+        chooser.setTitle(OPEN_ZARR);
+        if (root != null && root.getParent() != null && java.nio.file.Files.isDirectory(root.getParent()))
+            chooser.setInitialDirectory(root.getParent().toFile());
+        var selected = chooser.showDialog(owner);
+        if (selected != null) chosen.accept(selected.toPath());
     }
 
     static void chooseExperiment(Window owner, java.nio.file.Path root,
