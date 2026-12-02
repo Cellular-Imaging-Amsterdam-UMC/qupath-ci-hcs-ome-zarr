@@ -31,8 +31,9 @@ final class HcsImageTypes {
         for (var well : plate.wells().values()) {
             var fields = plate.fields(well);
             if (!fields.isEmpty()) {
-                var pyramid = new HcsPyramid(HcsPlate.group(plate.root(), fields.getFirst().path()));
-                return pyramid.size("c") == 3 ? OPTIONS : OPTIONS.subList(0, 3);
+                try (var image = new HcsImageServer(plate, fields.getFirst())) {
+                    return image.nChannels() == 3 ? OPTIONS : OPTIONS.subList(0, 3);
+                }
             }
         }
         return OPTIONS.subList(0, 3);

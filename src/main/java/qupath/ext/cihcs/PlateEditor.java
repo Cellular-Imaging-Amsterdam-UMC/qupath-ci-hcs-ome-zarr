@@ -6,7 +6,6 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
-import javafx.stage.DirectoryChooser;
 import javafx.stage.FileChooser;
 import javafx.stage.Window;
 
@@ -19,7 +18,7 @@ import java.util.Map;
 
 final class PlateEditor {
     private final Dialog<JsonObject> dialog;
-    private final Label source = new Label("Choose a local OME-Zarr HCS plate to edit its wells.");
+    private final Label source = new Label("Choose a local HCS plate to edit its wells.");
     private final Label status = new Label();
     private final TextField content = new TextField("CTL");
     private final CheckBox importCells = new CheckBox("Import QuPath cells");
@@ -48,8 +47,8 @@ final class PlateEditor {
         });
         dialog.setResultConverter(button -> button == HcsUi.SAVE_STEP ? selection.settings() : null);
 
-        var choose = HcsUi.button("Choose plate…", "open");
-        choose.setOnAction(event -> choosePlate());
+        var choose = HcsUi.plateChooser("Choose plate…", owner,
+                () -> selection == null ? null : selection.plate.root(), this::choosePlate);
         source.setWrapText(true);
         source.setMaxWidth(Double.MAX_VALUE);
         var sourceRow = new HBox(10, choose, source);
@@ -240,13 +239,9 @@ final class PlateEditor {
 
     private Window window() { return body.getScene().getWindow(); }
 
-    private void choosePlate() {
-        var chooser = new DirectoryChooser();
-        chooser.setTitle("Choose an OME-Zarr HCS plate");
-        if (selection != null) chooser.setInitialDirectory(selection.plate.root().getParent().toFile());
-        var path = chooser.showDialog(window());
-        if (path != null && confirmReplace()) perform(() -> {
-            var next = new HcsSelection(HcsPlate.open(path.toPath()));
+    private void choosePlate(Path path) {
+        if (confirmReplace()) perform(() -> {
+            var next = new HcsSelection(HcsPlate.open(path));
             if (selection != null) next.importCells = selection.importCells;
             install(next);
         });

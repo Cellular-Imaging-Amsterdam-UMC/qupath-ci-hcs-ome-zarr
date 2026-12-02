@@ -41,7 +41,7 @@ final class HcsSelection {
 
     static HcsSelection fromSettings(JsonObject settings) throws IOException {
         var path = HcsPlate.text(settings, "platePath", "");
-        if (path.isBlank()) throw new IOException("Choose an OME-Zarr HCS plate.");
+        if (path.isBlank()) throw new IOException("Choose an HCS plate.");
         var selection = new HcsSelection(HcsPlate.open(Path.of(path)));
         if (settings.has("imageType")) selection.imageType = HcsImageTypes.parse(settings.get("imageType").getAsString());
         var importCells = settings.get("importCells");

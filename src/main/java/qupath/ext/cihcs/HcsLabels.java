@@ -50,6 +50,7 @@ final class HcsLabels {
     }
 
     static List<String> names(HcsImageServer server) throws IOException {
+        if (server.group() == null) return List.of();
         var folder = server.group().resolve("labels");
         if (!Files.isRegularFile(folder.resolve(".zattrs"))) return List.of();
         var values = HcsPlate.attributes(folder).getAsJsonArray("labels");
@@ -62,7 +63,7 @@ final class HcsLabels {
     private static HcsPyramid mask(HcsImageServer server, String name) throws IOException {
         var path = HcsPlate.group(server.group(), "labels/" + name);
         var mask = new HcsPyramid(path);
-        var image = server.pyramid();
+        var image = server.pixels();
         for (var axis : List.of("x", "y", "z", "t"))
             if (mask.size(axis) != image.size(axis)) throw new IOException("Label grid does not match image axis " + axis + ".");
         if (mask.size("c") != 1) throw new IOException("A label layer needs one channel.");

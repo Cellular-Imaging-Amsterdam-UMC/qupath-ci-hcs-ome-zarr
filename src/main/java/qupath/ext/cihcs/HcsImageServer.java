@@ -20,7 +20,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
     private final HcsPlate plate;
     private final HcsPlate.Field field;
     private final Path group;
-    private final HcsPyramid pyramid;
+    private final HcsPixels pixels;
     private final ImageServerMetadata metadata;
     private final HcsImageMetadata hcsMetadata;
     private HcsContrast.Sample contrastSample;
@@ -28,24 +28,17 @@ final class HcsImageServer extends AbstractTileableImageServer {
     HcsImageServer(HcsPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         this.field = field;
-        group = HcsPlate.group(plate.root(), field.path());
-        pyramid = new HcsPyramid(group);
-        hcsMetadata = new HcsImageMetadata(plate, field, pyramid, HcsPlate.attributes(group));
-        var base = pyramid.levels().getFirst();
-        var type = switch (base.array().getDataType().name()) {
-            case "u1" -> PixelType.UINT8;
-            case "u2" -> PixelType.UINT16;
-            case "i2" -> PixelType.INT16;
-            case "i4" -> PixelType.INT32;
-            case "f4" -> PixelType.FLOAT32;
-            case "f8" -> PixelType.FLOAT64;
-            default -> throw new IOException("Unsupported raw image type: " + base.array().getDataType());
-        };
+        group = plate.pico() == null ? HcsPlate.group(plate.root(), field.path()) : null;
+        pixels = group == null ? new PicoPixels(plate.pico(), field) : new HcsPyramid(group);
+        hcsMetadata = new HcsImageMetadata(plate, field, pixels, group == null ? null : HcsPlate.attributes(group));
+        var resolutions = pixels.resolutions();
+        var base = resolutions.getFirst();
         var levels = new ImageServerMetadata.ImageResolutionLevel.Builder(base.width(), base.height());
-        for (var level : pyramid.levels()) levels.addLevel(level.downsample(), level.width(), level.height());
+        for (var level : resolutions) levels.addLevel(level.downsample(), level.width(), level.height());
         var builder = new ImageServerMetadata.Builder().width(base.width()).height(base.height())
-                .name(field.label(plate)).pixelType(type).sizeZ(pyramid.size("z")).sizeT(pyramid.size("t"))
-                .channels(hcsMetadata.channels().stream().map(HcsImageMetadata.Channel::info).toList()).levels(levels.build()).preferredTileSize(512, 512).rgb(false);
+                .name(field.label(plate)).pixelType(pixels.pixelType()).sizeZ(pixels.size("z")).sizeT(pixels.size("t"))
+                .channels(hcsMetadata.channels().stream().map(HcsImageMetadata.Channel::info).toList())
+                .levels(levels.build()).preferredTileSize(512, 512).rgb(false);
         hcsMetadata.calibrate(builder);
         metadata = builder.build();
     }
@@ -53,7 +46,8 @@ final class HcsImageServer extends AbstractTileableImageServer {
     HcsPlate plate() { return plate; }
     HcsPlate.Field field() { return field; }
     Path group() { return group; }
-    HcsPyramid pyramid() { return pyramid; }
+    HcsPixels pixels() { return pixels; }
+    @Override public void close() throws IOException { pixels.close(); }
     HcsImageMetadata hcsMetadata() { return hcsMetadata; }
 
     synchronized HcsContrast.Sample contrastSample() throws IOException {
@@ -69,9 +63,9 @@ final class HcsImageServer extends AbstractTileableImageServer {
     }
 
     @Override public ImageServerMetadata getOriginalMetadata() { return metadata; }
-    @Override public String getServerType() { return "CI HCS OME-Zarr"; }
+    @Override public String getServerType() { return "CI HCS"; }
     @Override public Collection<URI> getURIs() { return List.of(plate.root().toUri()); }
-    @Override protected String createID() { return HcsServerBuilder.previewUri(plate, field).toASCIIString(); }
+    @Override protected String createID() { return HcsServerBuilder.fieldId(plate, field); }
     @Override protected ServerBuilder<BufferedImage> createServerBuilder() { return HcsServerBuilder.builder(plate, field); }
 
     @Override
@@ -83,7 +77,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
     BufferedImage region(int level, int t, int z, int x, int y, int w, int h) throws IOException {
         var image = BufferedImageTools.createImage(w, h, getPixelType(), metadata.getChannels());
         for (int c = 0; c < nChannels(); c++)
-            samples(image.getRaster(), c, pyramid.read(level, t, c, z, y, x, h, w));
+            samples(image.getRaster(), c, pixels.read(level, t, c, z, y, x, h, w));
         return image;
     }
 

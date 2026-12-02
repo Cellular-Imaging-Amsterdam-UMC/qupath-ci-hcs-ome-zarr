@@ -7,7 +7,6 @@ import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
-import javafx.stage.DirectoryChooser;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.commands.Commands;
 import qupath.lib.gui.viewer.QuPathViewer;
@@ -31,6 +30,7 @@ final class PlateBrowser extends VBox {
     }
 
     private final QuPathGUI gui;
+    private final SplitMenuButton openPlateButton;
     private final Map<Path, TreeItem<Node>> plates = new LinkedHashMap<>();
     private final Map<String, HcsLabels.Overlay> overlays = new LinkedHashMap<>();
     private final Map<TreeItem<Node>, List<HcsPlate.Field>> loadedWells = new LinkedHashMap<>();
@@ -41,7 +41,7 @@ final class PlateBrowser extends VBox {
     });
     private final TreeItem<Node> root = new TreeItem<>();
     private final TreeView<Node> tree = new TreeView<>(root);
-    private final Label status = new Label("Open an OME-Zarr HCS plate to browse its wells.");
+    private final Label status = new Label("Open an HCS plate to browse its wells.");
     private final Label wellTitle = new Label("Well overview");
     private final TilePane previews = new TilePane(7, 7);
     private final FlowPane labelOptions = new FlowPane(7, 5);
@@ -67,8 +67,8 @@ final class PlateBrowser extends VBox {
         setSpacing(8);
         HcsUi.style(this);
 
-        var open = HcsUi.button("Open plate…", "open");
-        open.setOnAction(event -> choosePlate());
+        openPlateButton = HcsUi.plateChooser("Open plate…", gui.getStage(), this::selectedPlate, this::openPlate);
+        var open = openPlateButton;
         mapButton.setDisable(true);
         mapButton.setOnAction(event -> showMap());
         typeButton.setDisable(true);
@@ -139,16 +139,14 @@ final class PlateBrowser extends VBox {
 
     Path selectedPlate() { return activePlate == null ? null : activePlate.root(); }
 
-    void choosePlate() {
-        var chooser = new DirectoryChooser();
-        chooser.setTitle("Open an OME-Zarr HCS plate");
-        if (activePlate != null) chooser.setInitialDirectory(activePlate.root().getParent().toFile());
-        var file = chooser.showDialog(gui.getStage());
-        if (file != null) {
-            status.setText("Reading plate metadata…");
-            submit(() -> HcsPlate.open(file.toPath()),
-                    plate -> chooseImageType(plate, () -> installPlate(plate, true)), this::report);
-        }
+    void choosePlate() { openPlateButton.fire(); }
+
+    void chooseExperiment() { HcsUi.chooseExperiment(gui.getStage(), selectedPlate(), this::openPlate); }
+
+    private void openPlate(Path path) {
+        status.setText("Reading plate metadata…");
+        submit(() -> HcsPlate.open(path),
+                plate -> chooseImageType(plate, () -> installPlate(plate, true)), this::report);
     }
 
     private void chooseImageType(HcsPlate plate, Runnable confirmed) {
@@ -190,7 +188,7 @@ final class PlateBrowser extends VBox {
     void installPlate(HcsPlate plate, boolean select) {
         var item = plates.get(plate.root());
         if (item == null) {
-            item = new TreeItem<>(new Node(plate.name(), plate, null, null), HcsUi.icon("plate", 16));
+            item = new TreeItem<>(new Node(plate.pico() == null ? plate.name() : plate.name() + " · " + plate.root().getParent().getFileName(), plate, null, null), HcsUi.icon("plate", 16));
             for (var row : plate.rows()) {
                 var branch = new TreeItem<>(new Node(row, plate, null, null));
                 for (var well : plate.wells().values()) if (row.equals(well.row())) {

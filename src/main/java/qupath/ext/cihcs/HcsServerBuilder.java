@@ -9,7 +9,7 @@ import java.net.URI;
 import java.nio.file.Path;
 import java.util.ArrayList;
 
-/** One project entry per field, using a relocatable plate URI and the NGFF field path. */
+/** One project entry per field, using a relocatable plate URI and the field path. */
 public final class HcsServerBuilder implements ImageServerBuilder<BufferedImage> {
     static final String FIELD_ARG = "--hcs-field";
 
@@ -46,6 +46,11 @@ public final class HcsServerBuilder implements ImageServerBuilder<BufferedImage>
         return plate.root().resolve(field.path()).toUri();
     }
 
+    static String fieldId(HcsPlate plate, HcsPlate.Field field) {
+        return plate.pico() == null ? previewUri(plate, field).toASCIIString()
+                : plate.root().toUri().toASCIIString() + "#" + field.path();
+    }
+
     static Path root(URI uri) { return Path.of(uri); }
 
     private record Target(Path root, String field) {}
@@ -54,11 +59,12 @@ public final class HcsServerBuilder implements ImageServerBuilder<BufferedImage>
         if (!"file".equalsIgnoreCase(uri.getScheme()) || uri.getQuery() != null || uri.getFragment() != null)
             return null;
         var path = root(uri);
+        var field = args.length == 2 && FIELD_ARG.equals(args[0]) ? args[1] : null;
+        if (PicoPlate.isInput(path)) return new Target(path, field);
         for (var candidate = path; candidate != null && candidate.getFileName() != null; candidate = candidate.getParent()) {
             if (!candidate.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zarr")) continue;
             if (!HcsPlate.isPlate(candidate)) return null;
             if (candidate.equals(path)) {
-                var field = args.length == 2 && FIELD_ARG.equals(args[0]) ? args[1] : null;
                 return new Target(candidate, field);
             }
             var relative = candidate.relativize(path);
@@ -68,7 +74,7 @@ public final class HcsServerBuilder implements ImageServerBuilder<BufferedImage>
         return null;
     }
 
-    @Override public String getName() { return "CI HCS OME-Zarr"; }
-    @Override public String getDescription() { return "Read individual images in local OME-Zarr 0.4 HCS plates."; }
+    @Override public String getName() { return "CI HCS"; }
+    @Override public String getDescription() { return "Read individual fields in local HCS plates."; }
     @Override public Class<BufferedImage> getImageType() { return BufferedImage.class; }
 }

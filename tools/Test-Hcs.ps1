@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$SmallPlate,
     [Parameter(Mandatory)][string]$LabeledPlate,
     [string]$JavaHome = $env:JAVA_HOME,
-    [string]$WorkflowJar
+    [string]$WorkflowJar,
+    [string]$PicoExamples
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $Standalone).Path
@@ -26,6 +27,15 @@ $classpath = "$app\*;$($jar.FullName)"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-headless-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work $fixture
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($PicoExamples) {
+    $examples = (Resolve-Path -LiteralPath $PicoExamples).Path
+    & (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsPicoSmoke.java')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-pico-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsPicoSmoke (Join-Path $examples 'Cells') (Join-Path $examples 'Screen_TKI') $small $work
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $env:CI_HCS_PICO = Join-Path $examples 'Cells/images-0.db'
+}
 
 if ($WorkflowJar) {
     $extensions = (New-Item -ItemType Directory -Force (Join-Path $work 'profile/extensions')).FullName

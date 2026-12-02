@@ -1,18 +1,22 @@
-# CI HCS OME-Zarr for QuPath
+# CI HCS for QuPath
 
-Browse local OME-Zarr 0.4 high-content screening plates in QuPath 0.7.0. Install the release JAR in the QuPath extensions directory and restart QuPath. The reader uses JZarr from QuPath's bundled Bio-Formats dependencies.
+Browse local ImageXpress Pico experiments and OME-Zarr 0.4 high-content screening plates in QuPath 0.7.0. Install the release JAR in the QuPath extensions directory and restart QuPath. The readers use QuPath's bundled JZarr and SQLite JDBC libraries.
 
 ## Browse a plate
 
-Open **Plates** beside **Project**, choose **Open plate…** and select the whole OME-Zarr directory. Select an image type once for the plate. The tree groups fields by plate, row and well column. Use **Plate map…** to jump to a well and the color field thumbnails to display an unregistered field in the main QuPath viewer area. Label options and the project and import actions are below the fields. **Close preview** restores the previously displayed image. **Close plate** closes the selected plate in the browser while its project images remain available. Plates open explicitly through **Open plate…** each session. **Add to project** registers the preview for normal QuPath editing. The ordinary QuPath image import can also enumerate the fields of a supported plate.
+Open **Plates** beside **Project**, choose **Open plate…** and select a plate directory. Use the arrow beside **Open plate…** to select a Pico experiment file. Select an image type once for the plate. The tree groups fields by plate, row and well column. Use **Plate map…** to jump to a well and the color field thumbnails to display an unregistered field in the main QuPath viewer area. Label options and the project and import actions are below the fields. **Close preview** restores the previously displayed image. **Close plate** closes the selected plate in the browser while its project images remain available. Plates open explicitly through **Open plate…** each session. **Add to project** registers the preview for normal QuPath editing. The ordinary QuPath image import can also enumerate the fields of a supported plate.
 
 If the field contains segmentation labels, **Show labels** enables individual overlay toggles and opacity. After adding the image to the project, **Import objects** converts a selected label layer on the current Z/T plane to QuPath detections. If cell, nucleus and cytoplasm layers are available, **QuPath cells** makes native cell objects from the cell and nuclear masks and adds measured cytoplasm mask area. Imported objects carry their original numeric instance IDs.
 
 QuPath uses OME-XML first for calibrated dimensions, channel names and colors when the plate maps its XML series to fields. **Calibration…** can supply a local XY pixel size for fields that lack the corresponding XML value. QuPath uses NGFF to fill remaining calibration values and preserves manually set contrast windows. For untouched full-range windows dominated by outlying pixels, an image percentile range is used for thumbnails and viewers. The project keeps the source calibration values and useful annotations such as excitation, emission and acquisition metadata.
 
+## Pico experiment files
+
+Open the folder containing the experiment data, the SQLite index **experiment.db** or a companion **images-N.db**. Keep the index and its referenced binary pixel files together. QuPath reads source pixels on demand using their indexed byte positions and native downsampled levels. The viewer presents acquired wells and field images with the acquisition calibration and channel information.
+
 ## Select wells in CI Workflow
 
-Install CI Workflow 0.1.4 or newer and add the **HCS Plate** source step. Open its settings, choose the plate and select wells on the plate map or in the well list. Use **Assign content** to label wells. Connect the **Images** output to an image input on the next step. For a plate-only workflow, remove the default **Project images** source and connect the plate directly. The first selected field can preview downstream settings before the workflow runs. The step also saves the image type for newly registered fields.
+Install CI Workflow 0.1.6 or newer and add the **HCS Plate** source step. Open its settings, choose the plate and select wells on the plate map or in the well list. Use **Assign content** to label wells. Connect the **Images** output to an image input on the next step. For a plate-only workflow, remove the default **Project images** source and connect the plate directly. The first selected field can preview downstream settings before the workflow runs. The step also saves the image type for newly registered fields.
 
 Each selected well forwards all its fields. With CI Workflow 0.1.5 or newer, **Import QuPath cells** reads the cell, nucleus and cytoplasm masks for each selected field and saves native QuPath cells on the available Z/T planes. **Objects** forwards the fields with imported cells. Fields missing labels remain available through **Images** and appear in the cell import report. QuPath saves their well and content codes in project image metadata. The run folder contains both CSV representations of the assignment. Start the workflow from the QuPath dialog after reviewing the selection.
 
@@ -32,4 +36,4 @@ Use `+E` to select a captured well marked empty, or `-C1` or `-CTL` to record co
 
 Build with Java 25 using `./gradlew jar`. An existing Standalone Full app directory can be passed as `-PqupathAppDir=PATH`. On Windows, use `gradlew.bat`. See the test scripts in `tools` for read-only checks against sample HCS plates.
 
-The initial release supports local OME-Zarr 0.4 plates with Zarr v2 arrays and ordinary spatial pyramids. Label overlays require a matching image grid. Remote stores, Zarr v3 and spatial mosaics are outside this release.
+The NGFF reader supports local OME-Zarr 0.4 plates with Zarr v2 arrays and spatial pyramids. Label overlays require a matching image grid. Remote stores, Zarr v3 and spatial mosaics are outside this release.

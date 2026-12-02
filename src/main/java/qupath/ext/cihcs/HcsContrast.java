@@ -15,11 +15,13 @@ final class HcsContrast {
     record Sample(Raster pixels, List<Range> ranges) {}
 
     static Sample sample(HcsImageServer server) throws IOException {
-        var pyramid = server.pyramid();
-        var level = pyramid.levels().getLast();
+        var resolutions = server.pixels().resolutions();
         var metadata = server.hcsMetadata();
+        int index = resolutions.size() - 1;
+        while (index > 0 && Math.max(resolutions.get(index).width(), resolutions.get(index).height()) < 128) index--;
+        var level = resolutions.get(index);
         int width = Math.min(level.width(), 1024), height = Math.min(level.height(), 1024);
-        var raster = server.region(pyramid.levels().size() - 1, metadata.t(), metadata.z(), 0, 0, width, height).getRaster();
+        var raster = server.region(index, metadata.t(), metadata.z(), 0, 0, width, height).getRaster();
         var ranges = new ArrayList<Range>();
         int stride = Math.max(1, (int) Math.ceil(Math.sqrt((double) width * height / 16384)));
         for (int band = 0; band < raster.getNumBands(); band++) {

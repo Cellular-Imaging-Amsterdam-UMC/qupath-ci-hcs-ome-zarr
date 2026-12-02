@@ -20,7 +20,9 @@ final class HcsImageMetadata {
         boolean hasWindow() { return Double.isFinite(low) && Double.isFinite(high) && high > low; }
     }
 
-    private final HcsPyramid pyramid;
+    private final HcsPixels pyramid;
+    private final String source;
+    private final double objective;
     private final Path plate;
     private final HcsOmeXml.Image ome;
     private final List<Channel> channels;
@@ -28,10 +30,20 @@ final class HcsImageMetadata {
     private final int z;
     private final int t;
 
-    HcsImageMetadata(HcsPlate plate, HcsPlate.Field field, HcsPyramid pyramid, JsonObject attributes) {
+    HcsImageMetadata(HcsPlate plate, HcsPlate.Field field, HcsPixels pyramid, JsonObject attributes) {
         this.pyramid = pyramid;
         this.plate = plate.root();
         ome = plate.omeImages().get(field.path());
+        var pico = plate.pico();
+        source = pico == null ? "OME-NGFF" : "ImageXpress Pico";
+        objective = pico != null ? pico.acquisition().objective() : ome != null ? ome.magnification() : Double.NaN;
+        if (pico != null) {
+            channels = pico.channels();
+            details = pico.details();
+            z = 0;
+            t = 0;
+            return;
+        }
         var omero = object(attributes.get("omero"));
         var records = omero.get("channels");
         var styles = new ArrayList<Channel>();
@@ -71,8 +83,8 @@ final class HcsImageMetadata {
                 if (!entry.date().isBlank()) fields.put("HCS acquisition created", entry.date());
             }
         }
-        if (ngffX() > 0) fields.put("OME-Zarr pixel width (µm)", Double.toString(ngffX()));
-        if (ngffY() > 0) fields.put("OME-Zarr pixel height (µm)", Double.toString(ngffY()));
+        if (sourceX() > 0) fields.put("OME-Zarr pixel width (µm)", Double.toString(sourceX()));
+        if (sourceY() > 0) fields.put("OME-Zarr pixel height (µm)", Double.toString(sourceY()));
         if (ome != null && ome.x() > 0) fields.put("OME-XML pixel width (µm)", Double.toString(ome.x()));
         if (ome != null && ome.y() > 0) fields.put("OME-XML pixel height (µm)", Double.toString(ome.y()));
         details = Map.copyOf(fields);
@@ -89,8 +101,8 @@ final class HcsImageMetadata {
                     : "X: " + x.source() + ", Y: " + y.source());
         return Map.copyOf(fields);
     }
-    double ngffX() { return pyramid.physical("x", false); }
-    double ngffY() { return pyramid.physical("y", false); }
+    double sourceX() { return pyramid.physical("x", false); }
+    double sourceY() { return pyramid.physical("y", false); }
     int z() { return z; }
     int t() { return t; }
 
@@ -102,7 +114,7 @@ final class HcsImageMetadata {
         var interval = finite(ome == null ? Double.NaN : ome.interval(), pyramid.physical("t", true));
         if (pyramid.size("t") > 1 && interval > 0)
             metadata.timepoints(TimeUnit.SECONDS, IntStream.range(0, pyramid.size("t")).mapToDouble(i -> i * interval).toArray());
-        if (ome != null && ome.magnification() > 0) metadata.magnification(ome.magnification());
+        if (objective > 0) metadata.magnification(objective);
     }
 
     void applyDetails(ImageData<BufferedImage> data) {
@@ -132,7 +144,7 @@ final class HcsImageMetadata {
     private Axis axis(String name, double correction, double xml) {
         if (xml > 0) return new Axis(xml, "OME-XML");
         if (correction > 0) return new Axis(correction, "Plate correction");
-        return new Axis(pyramid.physical(name, false), "OME-NGFF");
+        return new Axis(pyramid.physical(name, false), source);
     }
 
     private static double finite(double preferred, double fallback) { return preferred > 0 ? preferred : fallback; }

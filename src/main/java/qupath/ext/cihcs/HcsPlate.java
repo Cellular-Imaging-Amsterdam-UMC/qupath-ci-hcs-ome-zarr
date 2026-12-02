@@ -15,9 +15,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
-/** Metadata-only representation of a local OME-Zarr 0.4 screen. */
+/** Metadata-only representation of a local HCS screen. */
 record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
-                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages) {
+                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico) {
     record Acquisition(String name, String date) {}
     record Well(String row, String column, String path) {
         String id() { return row + displayColumn(column); }
@@ -33,10 +33,11 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
 
     static HcsPlate open(Path location) throws IOException {
         var root = location.toRealPath();
+        if (PicoPlate.isInput(root)) return PicoPlate.open(root);
         try {
             var plate = attributes(root).getAsJsonObject("plate");
             if (plate == null || !"0.4".equals(text(plate, "version", "")))
-                throw new IOException("Choose a local OME-Zarr 0.4 HCS plate (Zarr v2).");
+                throw new IOException("Choose a supported HCS plate folder or Pico experiment file.");
             var rows = names(plate.getAsJsonArray("rows"));
             var columns = names(plate.getAsJsonArray("columns"));
             if ((long) rows.size() * columns.size() > 20000)
@@ -58,13 +59,14 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
                         new Acquisition(text(value, "name", ""), text(value, "date_created", "")));
             }
             return new HcsPlate(root, text(plate, "name", root.getFileName().toString()), rows, columns,
-                    Collections.unmodifiableMap(wells), Map.copyOf(acquisitions), HcsOmeXml.read(root));
+                    Collections.unmodifiableMap(wells), Map.copyOf(acquisitions), HcsOmeXml.read(root), null);
         } catch (RuntimeException error) {
             throw new IOException("Invalid HCS plate metadata: " + root.getFileName(), error);
         }
     }
 
     List<Field> fields(Well well) throws IOException {
+        if (pico != null) return pico.fields(well);
         try {
             var meta = attributes(group(root, well.path())).getAsJsonObject("well");
             var paths = new ArrayList<Field>();

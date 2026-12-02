@@ -1,6 +1,6 @@
 ---
 name: qupath-ci-hcs-ome-zarr
-description: Use local OME-Zarr 0.4 HCS plates as image sources in QuPath CI Workflow.
+description: Use local HCS plates as image sources in QuPath CI Workflow.
 ---
 
 Use `HCS_PLATE` as a source step with no input ports. Connect its `IMAGES` output to the image input of the next step. A workflow can use this as the only source. Keep a separate `INPUT` step only if a connected branch needs existing project images.
@@ -12,3 +12,5 @@ The settings object has `platePath` containing the local directory path and `wel
 The optional imageType setting uses a QuPath ImageType enum name, such as FLUORESCENCE or OTHER. A saved workflow supplies that type to new project images. The reader prioritizes valid OME-XML metadata, then a confirmed local per-plate XY calibration, then OME-NGFF calibration.
 
 The optional boolean importCells defaults to false. With CI Workflow 0.1.5 or newer, enable it to import native QuPath cells from the three label masks over all Z/T planes. Connect OBJECTS to Measure Objects or another object input. IMAGES still forwards every selected field. The run writes cell-import.json with counts and fields missing labels.
+
+ImageXpress Pico sources accept the experiment folder, experiment.db or a companion images-N.db path, with all referenced files kept together. The adapter opens selected fields directly. Pico sources can provide IMAGES without segmentation labels.

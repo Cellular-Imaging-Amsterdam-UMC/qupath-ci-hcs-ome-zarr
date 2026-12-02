@@ -2,6 +2,7 @@ package qupath.ext.cihcs;
 
 import com.bc.zarr.ZarrArray;
 import com.google.gson.JsonArray;
+import qupath.lib.images.servers.PixelType;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -10,7 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-final class HcsPyramid {
+final class HcsPyramid implements HcsPixels {
     record Level(ZarrArray array, int width, int height, double downsample, double[] scale) {}
 
     private final Map<String, Integer> axes = new HashMap<>();
@@ -66,10 +67,26 @@ final class HcsPyramid {
     }
 
     List<Level> levels() { return levels; }
-    int size(String axis) { int i = index(axis); return i < 0 ? 1 : shape[i]; }
+    @Override public List<Resolution> resolutions() {
+        return levels.stream().map(level -> new Resolution(level.width(), level.height(), level.downsample())).toList();
+    }
+
+    @Override public PixelType pixelType() {
+        return switch (levels.getFirst().array().getDataType().name()) {
+            case "u1" -> PixelType.UINT8;
+            case "u2" -> PixelType.UINT16;
+            case "i2" -> PixelType.INT16;
+            case "i4" -> PixelType.INT32;
+            case "f4" -> PixelType.FLOAT32;
+            case "f8" -> PixelType.FLOAT64;
+            default -> throw new IllegalArgumentException("Unsupported raw image type: " + levels.getFirst().array().getDataType());
+        };
+    }
+
+    @Override public int size(String axis) { int i = index(axis); return i < 0 ? 1 : shape[i]; }
     private int index(String axis) { return axes.getOrDefault(axis, -1); }
 
-    Object read(int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {
+    @Override public Object read(int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {
         var offset = new int[axes.size()];
         var size = new int[axes.size()];
         java.util.Arrays.fill(size, 1);
@@ -87,7 +104,7 @@ final class HcsPyramid {
         }
     }
 
-    double physical(String axis, boolean time) {
+    @Override public double physical(String axis, boolean time) {
         var i = index(axis);
         if (i < 0 || !calibratedScale) return Double.NaN;
         return levels.getFirst().scale()[i] * globalScale[i] * unitFactor(units.get(axis), time);

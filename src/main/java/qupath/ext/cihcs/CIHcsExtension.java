@@ -13,7 +13,7 @@ import java.util.Map;
 import java.util.WeakHashMap;
 
 public final class CIHcsExtension implements QuPathExtension {
-    public static final String NAME = "CI HCS OME-Zarr";
+    public static final String NAME = "CI HCS";
     private static final Map<QuPathGUI, PlateBrowser> BROWSERS = new WeakHashMap<>();
 
     @Override public void installExtension(QuPathGUI gui) {
@@ -41,7 +41,13 @@ public final class CIHcsExtension implements QuPathExtension {
             tabs.getSelectionModel().select(tab);
             browser.choosePlate();
         });
-        menu.getItems().add(open);
+        var experiment = new MenuItem("Open HCS experiment file…", HcsUi.icon("open", 18));
+        experiment.setOnAction(event -> {
+            gui.showAnalysisPaneProperty().set(true);
+            tabs.getSelectionModel().select(tab);
+            browser.chooseExperiment();
+        });
+        menu.getItems().addAll(open, experiment);
     }
 
     static Path selectedPlate(QuPathGUI gui) {
@@ -54,6 +60,6 @@ public final class CIHcsExtension implements QuPathExtension {
     }
 
     @Override public String getName() { return NAME; }
-    @Override public String getDescription() { return "Browse, view and select local HCS OME-Zarr plates for CI Workflow."; }
+    @Override public String getDescription() { return "Browse, view and select local HCS plates for CI Workflow."; }
     @Override public Version getQuPathVersion() { return Version.parse("0.7.0"); }
 }

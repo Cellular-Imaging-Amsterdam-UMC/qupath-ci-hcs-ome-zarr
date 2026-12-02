@@ -44,11 +44,11 @@ final class HcsPlateCalibration {
         var existing = preferred(plate.root());
         var useOverride = new CheckBox("Set pixel size where OME-XML has no value");
         useOverride.setSelected(existing != null);
-        var width = new TextField(format(existing == null ? metadata.ngffX() : existing.width()));
-        var height = new TextField(format(existing == null ? metadata.ngffY() : existing.height()));
+        var width = new TextField(format(existing == null ? metadata.sourceX() : existing.width()));
+        var height = new TextField(format(existing == null ? metadata.sourceY() : existing.height()));
         width.disableProperty().bind(useOverride.selectedProperty().not());
         height.disableProperty().bind(useOverride.selectedProperty().not());
-        var help = new Label("OME-XML values take priority. Other axes use this setting or their OME-Zarr metadata.");
+        var help = new Label("OME-XML values take priority. Other axes use this setting or the plate metadata.");
         help.setWrapText(true);
         var error = new Label();
         pane.setContent(new VBox(8, HcsUi.heading(plate.name()), help, useOverride,

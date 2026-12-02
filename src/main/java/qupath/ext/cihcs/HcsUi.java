@@ -118,8 +118,42 @@ final class HcsUi {
         var msg = error.getMessage() == null ? error.toString() : error.getMessage();
         var alert = new Alert(Alert.AlertType.ERROR, msg);
         if (owner != null) alert.initOwner(owner);
-        alert.setHeaderText("HCS OME-Zarr");
+        alert.setHeaderText("CI HCS");
         alert.show();
+    }
+
+    static javafx.scene.control.SplitMenuButton plateChooser(String name, Window owner,
+            java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen) {
+        var file = new javafx.scene.control.MenuItem("Open experiment file…", icon("open", 18));
+        var button = new javafx.scene.control.SplitMenuButton(file);
+        file.setOnAction(event -> chooseExperiment(button.getScene() == null ? owner : button.getScene().getWindow(), root.get(), chosen));
+        button.setText(name);
+        button.setGraphic(icon("open", 18));
+        button.setMinWidth(Region.USE_PREF_SIZE);
+        button.setTooltip(new javafx.scene.control.Tooltip("Choose a plate folder, or use the arrow to open an experiment file."));
+        button.setOnAction(event -> {
+            var chooser = new javafx.stage.DirectoryChooser();
+            chooser.setTitle("Open HCS plate folder");
+            var path = root.get();
+            if (path != null && path.getParent() != null && java.nio.file.Files.isDirectory(path.getParent()))
+                chooser.setInitialDirectory(path.getParent().toFile());
+            var selected = chooser.showDialog(button.getScene() == null ? owner : button.getScene().getWindow());
+            if (selected != null) chosen.accept(selected.toPath());
+        });
+        return button;
+    }
+
+    static void chooseExperiment(Window owner, java.nio.file.Path root,
+                                 java.util.function.Consumer<java.nio.file.Path> chosen) {
+        var chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("Open HCS experiment file");
+        chooser.getExtensionFilters().setAll(new javafx.stage.FileChooser.ExtensionFilter("Pico experiment files", "*.db"));
+        if (root != null) {
+            var initial = root.getParent();
+            if (initial != null && java.nio.file.Files.isDirectory(initial)) chooser.setInitialDirectory(initial.toFile());
+        }
+        var selected = chooser.showOpenDialog(owner);
+        if (selected != null) chosen.accept(selected.toPath());
     }
 
     private HcsUi() {}

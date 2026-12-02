@@ -366,6 +366,32 @@ try {
     assert report('cell-import.json', 3)
     assert report('image-check.json', 3)
     assert report('measurements.json', 2)
+    if (System.getenv('CI_HCS_PICO')) {
+        def pico = Path.of(System.getenv('CI_HCS_PICO'))
+        onFx {
+            assert gui.getMenu('Extensions>CI HCS', false).items*.text.any { it.contains('experiment file') }
+            assert gui.getMenu('Extensions>CI HCS OME-Zarr', false) == null
+            addPlate.invoke(plates, readPlate.invoke(null, pico), true)
+            def tree = plates.lookup('.tree-view') as TreeView
+            def row = tree.root.children.last().children.first()
+            row.expanded = true
+            tree.selectionModel.select(row.children.first())
+        }
+        waitFor('Pico field thumbnails') {
+            onFx { control(plates, '.ci-hcs-thumb', 'Field 0')?.graphic?.image != null }
+        }
+        onFx {
+            control(plates, '.ci-hcs-thumb', 'Field 0').fire()
+            def viewer = previewViewer()
+            assert imageScale(viewer) == [0.345d, 0.345d] && viewer.imageData.server.nResolutions() == 11
+            assert viewer.imageData.server.getChannel(0).name == 'dapi'
+            assert project.imageList.size() == 6
+            control(plates, '.button', 'Add to project').fire()
+            assert project.imageList.size() == 7 && previewViewer() == null
+            assert control(plates, '.menu-button', 'Import objects').disabled
+        }
+        println 'HCS_PICO_PREVIEW_OK'
+    }
     println 'HCS_DESKTOP_WORKFLOW_OK'
 } finally {
     Platform.exit()
