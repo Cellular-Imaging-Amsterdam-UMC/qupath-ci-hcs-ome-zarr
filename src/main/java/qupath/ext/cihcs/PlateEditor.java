@@ -18,7 +18,7 @@ import java.util.Map;
 
 final class PlateEditor {
     private final Dialog<JsonObject> dialog;
-    private final Label source = new Label("Choose a local HCS plate to edit its wells.");
+    private final Label source = new Label("Choose an HCS plate to edit its wells.");
     private final Label status = new Label();
     private final TextField content = new TextField("CTL");
     private final CheckBox importCells = new CheckBox("Import QuPath cells");
@@ -34,7 +34,7 @@ final class PlateEditor {
     private HcsSelection selection;
     private boolean updatePending;
 
-    private PlateEditor(Window owner, JsonObject settings, Path initialPlate) {
+    private PlateEditor(Window owner, JsonObject settings, HcsPlate initialPlate) {
         dialog = HcsUi.dialog(owner, "HCS Plate · Workflow settings");
         var pane = dialog.getDialogPane();
         pane.setPrefSize(1020, 770);
@@ -48,7 +48,7 @@ final class PlateEditor {
         dialog.setResultConverter(button -> button == HcsUi.SAVE_STEP ? selection.settings() : null);
 
         var choose = HcsUi.plateChooser(owner,
-                () -> selection == null ? null : selection.plate.root(), this::choosePlate);
+                () -> selection == null ? null : selection.plate.root(), this::choosePlate, this::chooseRemote);
         source.setWrapText(true);
         source.setMaxWidth(Double.MAX_VALUE);
         var sourceRow = new HBox(10, choose, source);
@@ -101,11 +101,11 @@ final class PlateEditor {
         VBox.setVgrow(tabs, Priority.ALWAYS);
         pane.setContent(body);
         if (settings.has("platePath")) perform(() -> install(HcsSelection.fromSettings(settings)));
-        else if (initialPlate != null) perform(() -> install(new HcsSelection(HcsPlate.open(initialPlate))));
+        else if (initialPlate != null) perform(() -> install(new HcsSelection(initialPlate)));
         refresh();
     }
 
-    static JsonObject show(Window owner, JsonObject settings, Path initialPlate) {
+    static JsonObject show(Window owner, JsonObject settings, HcsPlate initialPlate) {
         return new PlateEditor(owner, settings, initialPlate).dialog.showAndWait().orElse(null);
     }
 
@@ -164,9 +164,10 @@ final class PlateEditor {
         imageType.getItems().setAll(options);
         imageType.setValue(selectedType);
         next.imageType = selectedType;
+        if (next.plate.remote() != null) next.importCells = false;
         importCells.setSelected(next.importCells);
-        source.setText(next.plate.name() + " · " + next.plate.root().getFileName());
-        source.setTooltip(new Tooltip(next.plate.root().toString()));
+        source.setText(next.plate.name() + " · " + next.plate.sourceLabel());
+        source.setTooltip(new Tooltip(next.plate.storedLocation()));
         wells.clear();
         grid.getChildren().clear();
         var columns = next.plate.columns();
@@ -213,7 +214,7 @@ final class PlateEditor {
     private void refresh() {
         templateButtons.forEach(button -> button.setDisable(selection == null));
         imageType.setDisable(selection == null);
-        importCells.setDisable(selection == null);
+        importCells.setDisable(selection == null || selection.plate.remote() != null);
         dialog.getDialogPane().lookupButton(HcsUi.SAVE_STEP)
                 .setDisable(selection == null || selection.selectedCount() == 0);
         if (selection == null) return;
@@ -238,6 +239,16 @@ final class PlateEditor {
     }
 
     private Window window() { return body.getScene().getWindow(); }
+
+    private void chooseRemote(java.net.URI uri) {
+        var task = new javafx.concurrent.Task<HcsPlate>() {
+            @Override protected HcsPlate call() throws Exception { return HcsPlate.open(uri); }
+        };
+        status.setText("Reading OMERO plate metadata…");
+        task.setOnSucceeded(event -> perform(() -> install(new HcsSelection(task.getValue()))));
+        task.setOnFailed(event -> status.setText(task.getException().getMessage()));
+        Thread.ofVirtual().start(task);
+    }
 
     private void choosePlate(Path path) {
         if (confirmReplace()) perform(() -> {

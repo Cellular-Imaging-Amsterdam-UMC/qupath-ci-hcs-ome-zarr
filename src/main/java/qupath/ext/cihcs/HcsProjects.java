@@ -93,7 +93,7 @@ final class HcsProjects {
 
     static HashMap<String, ProjectImageEntry<BufferedImage>> fields(Project<BufferedImage> project, HcsPlate plate) {
         var existing = new HashMap<String, ProjectImageEntry<BufferedImage>>();
-        var plateUri = plate.root().toUri();
+        var plateUri = plate.location();
         for (var entry : project.getImageList()) {
             if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder && plateUri.equals(builder.getURI())) {
                 var args = builder.getArgs();

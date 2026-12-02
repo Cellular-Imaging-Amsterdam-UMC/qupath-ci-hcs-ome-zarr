@@ -147,7 +147,8 @@ final class HcsUi {
     }
 
     static javafx.scene.layout.GridPane plateChooser(Window owner,
-            java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen) {
+            java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen,
+            java.util.function.Consumer<java.net.URI> remote) {
         var zarr = button(OPEN_ZARR, "open");
         var pico = button(OPEN_PICO, "open");
         zarr.setMaxWidth(Double.MAX_VALUE);
@@ -171,6 +172,13 @@ final class HcsUi {
             javafx.scene.layout.GridPane.setColumnIndex(pico, stack ? 0 : 1);
             javafx.scene.layout.GridPane.setRowIndex(pico, stack ? 1 : 0);
         });
+        int row = 2;
+        for (var provider : HcsPlate.providers()) {
+            var button = button(provider.buttonLabel(), "open");
+            button.setMaxWidth(Double.MAX_VALUE);
+            button.setOnAction(event -> provider.choose(button.getScene().getWindow(), remote));
+            buttons.add(button, 0, row++, 2, 1);
+        }
         return buttons;
     }
 

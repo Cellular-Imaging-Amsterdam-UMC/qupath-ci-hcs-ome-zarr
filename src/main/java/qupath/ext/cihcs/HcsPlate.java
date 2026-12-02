@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -17,7 +18,73 @@ import java.util.Objects;
 
 /** Metadata-only representation of a local HCS screen. */
 record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
-                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell) {
+                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell,
+                Remote remote) {
+    HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
+             Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell) {
+        this(root, name, rows, columns, wells, acquisitions, omeImages, pico, fieldsPerWell, null);
+    }
+
+    record Remote(URI location, HcsPlateProvider provider, Map<String, List<Field>> fields, Map<String, URI> images) {}
+
+    URI location() { return remote == null ? root.toUri() : remote.location(); }
+    String storedLocation() { return remote == null ? root.toString() : location().toASCIIString(); }
+    String sourceLabel() { return remote == null ? root.getFileName().toString() : location().getAuthority(); }
+
+    static List<HcsPlateProvider> providers() {
+        var providers = new ArrayList<HcsPlateProvider>();
+        var loader = java.util.ServiceLoader.load(HcsPlateProvider.class, HcsPlate.class.getClassLoader());
+        var iterator = loader.iterator();
+        while (iterator.hasNext()) {
+            try {
+                var provider = iterator.next();
+                if (provider.available()) providers.add(provider);
+            } catch (java.util.ServiceConfigurationError | LinkageError error) {
+                org.slf4j.LoggerFactory.getLogger(HcsPlate.class).warn("Could not load an optional HCS plate provider.", error);
+            }
+        }
+        return List.copyOf(providers);
+    }
+
+    static HcsPlate open(String location) throws IOException {
+        return location.matches("(?is)^https?://.*") ? open(URI.create(location)) : open(Path.of(location));
+    }
+
+    static HcsPlate open(URI uri) throws IOException {
+        if ("file".equalsIgnoreCase(uri.getScheme())) return open(Path.of(uri));
+        for (var provider : providers()) {
+            if (!provider.supports(uri)) continue;
+            var plate = provider.open(uri);
+            if (plate.rows() < 1 || plate.columns() < 1 || (long) plate.rows() * plate.columns() > 20000)
+                throw new IOException("Invalid remote plate dimensions.");
+            var rows = java.util.stream.IntStream.range(0, plate.rows()).mapToObj(HcsPlate::rowLabel).toList();
+            var columns = java.util.stream.IntStream.rangeClosed(1, plate.columns()).mapToObj(Integer::toString).toList();
+            var wells = new LinkedHashMap<String, Well>();
+            var fields = new LinkedHashMap<String, List<Field>>();
+            var images = new LinkedHashMap<String, URI>();
+            for (var item : plate.fields()) {
+                if (item.row() < 0 || item.row() >= rows.size() || item.column() < 0 || item.column() >= columns.size() || item.index() < 0)
+                    throw new IOException("Invalid remote well field coordinate.");
+                var location = rows.get(item.row()) + "/" + columns.get(item.column());
+                var well = new Well(rows.get(item.row()), columns.get(item.column()), location);
+                wells.putIfAbsent(well.id(), well);
+                var index = Integer.toString(item.index());
+                var fieldPath = location + "/" + index;
+                if (images.putIfAbsent(fieldPath, item.image()) != null) throw new IOException("Duplicate remote field " + fieldPath);
+                fields.computeIfAbsent(location, key -> new ArrayList<>()).add(new Field(well, fieldPath, index, null));
+            }
+            fields.replaceAll((key, items) -> List.copyOf(items));
+            return new HcsPlate(null, plate.name(), rows, columns, Collections.unmodifiableMap(wells), Map.of(), Map.of(), null,
+                    fields.values().stream().mapToInt(List::size).max().orElse(0), new Remote(uri, provider, Map.copyOf(fields), Map.copyOf(images)));
+        }
+        throw new IOException("Install CI OMERO and connect to the OMERO server to open this plate.");
+    }
+
+    private static String rowLabel(int zeroBased) {
+        var name = new StringBuilder();
+        for (int i = zeroBased + 1; i > 0; i = (i - 1) / 26) name.append((char) ('A' + (i - 1) % 26));
+        return name.reverse().toString();
+    }
     record Acquisition(String name, String date) {}
     record Well(String row, String column, String path) {
         String id() { return row + displayColumn(column); }
@@ -68,6 +135,7 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
     }
 
     List<Field> fields(Well well) throws IOException {
+        if (remote != null) return remote.fields().getOrDefault(well.path(), List.of());
         if (pico != null) return pico.fields(well);
         try {
             var meta = attributes(group(root, well.path())).getAsJsonObject("well");

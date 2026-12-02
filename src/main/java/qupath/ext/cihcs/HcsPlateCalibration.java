@@ -9,6 +9,7 @@ import javafx.stage.Window;
 import qupath.lib.gui.prefs.PathPrefs;
 
 import java.nio.file.Path;
+import java.net.URI;
 
 final class HcsPlateCalibration {
     private static final ButtonType SAVE = new ButtonType("Save", javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
@@ -19,7 +20,7 @@ final class HcsPlateCalibration {
         }
     }
 
-    static PixelSize preferred(Path plate) {
+    static PixelSize preferred(URI plate) {
         var value = PathPrefs.getUserPreferences().get(HcsImageTypes.key("ci-hcs-pixel-", plate), "");
         if (value.isBlank()) return null;
         var numbers = value.split(",", -1);
@@ -30,7 +31,9 @@ final class HcsPlateCalibration {
         }
     }
 
-    static void remember(Path plate, PixelSize size) {
+    static void remember(Path plate, PixelSize size) { remember(plate.toUri(), size); }
+
+    static void remember(URI plate, PixelSize size) {
         var preferences = PathPrefs.getUserPreferences();
         var key = HcsImageTypes.key("ci-hcs-pixel-", plate);
         if (size == null) preferences.remove(key);
@@ -41,7 +44,7 @@ final class HcsPlateCalibration {
         var dialog = HcsUi.<ButtonType>dialog(owner, "HCS plate calibration");
         var pane = dialog.getDialogPane();
         pane.getButtonTypes().addAll(SAVE, ButtonType.CANCEL);
-        var existing = preferred(plate.root());
+        var existing = preferred(plate.location());
         var useOverride = new CheckBox("Set pixel size where OME-XML has no value");
         useOverride.setSelected(existing != null);
         var width = new TextField(format(existing == null ? metadata.sourceX() : existing.width()));
@@ -57,7 +60,7 @@ final class HcsPlateCalibration {
         pane.lookupButton(SAVE).addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
             try {
                 var size = useOverride.isSelected() ? new PixelSize(parse(width.getText()), parse(height.getText())) : null;
-                remember(plate.root(), size);
+                remember(plate.location(), size);
             } catch (IllegalArgumentException invalid) {
                 error.setText("Enter positive pixel sizes in µm.");
                 event.consume();

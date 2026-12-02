@@ -8,7 +8,7 @@ import qupath.lib.common.Version;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.extensions.QuPathExtension;
 
-import java.nio.file.Path;
+
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -52,16 +52,16 @@ public final class CIHcsExtension implements QuPathExtension {
         menu.getItems().addAll(open, experiment, quality);
     }
 
-    static Path selectedPlate(QuPathGUI gui) {
+    static HcsPlate selectedPlate(QuPathGUI gui) {
         if (gui == null) return null;
         var browser = BROWSERS.get(gui);
-        var selected = browser == null ? null : browser.selectedPlate();
+        var selected = browser == null ? null : browser.activePlate();
         if (selected == null && gui.getImageData() != null && gui.getImageData().getServer() instanceof HcsImageServer server)
-            return server.plate().root();
+            return server.plate();
         return selected;
     }
 
     @Override public String getName() { return NAME; }
-    @Override public String getDescription() { return "Browse, view and select local HCS plates for CI Workflow."; }
+    @Override public String getDescription() { return "Browse, view and select HCS plates for CI Workflow."; }
     @Override public Version getQuPathVersion() { return Version.parse("0.7.0"); }
 }

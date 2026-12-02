@@ -34,7 +34,7 @@ final class HcsSelection {
 
     HcsSelection(HcsPlate plate) {
         this.plate = plate;
-        imageType = HcsImageTypes.preferred(plate.root());
+        imageType = HcsImageTypes.preferred(plate.location());
         for (var row : plate.rows()) for (var col : plate.columns())
             cells.put(row + HcsPlate.displayColumn(col), EMPTY);
     }
@@ -42,7 +42,7 @@ final class HcsSelection {
     static HcsSelection fromSettings(JsonObject settings) throws IOException {
         var path = HcsPlate.text(settings, "platePath", "");
         if (path.isBlank()) throw new IOException("Choose an HCS plate.");
-        var selection = new HcsSelection(HcsPlate.open(Path.of(path)));
+        var selection = new HcsSelection(HcsPlate.open(path));
         if (settings.has("imageType")) selection.imageType = HcsImageTypes.parse(settings.get("imageType").getAsString());
         var importCells = settings.get("importCells");
         if (importCells != null && (!importCells.isJsonPrimitive() || !importCells.getAsJsonPrimitive().isBoolean()))
@@ -59,7 +59,7 @@ final class HcsSelection {
 
     JsonObject settings() {
         var settings = new JsonObject();
-        settings.addProperty("platePath", plate.root().toString());
+        settings.addProperty("platePath", plate.storedLocation());
         settings.addProperty("imageType", imageType.name());
         settings.addProperty("importCells", importCells);
         var wells = new JsonObject();

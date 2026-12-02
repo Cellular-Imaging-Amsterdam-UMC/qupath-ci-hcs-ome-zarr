@@ -8,7 +8,7 @@ import qupath.lib.projects.ProjectImageEntry;
 import java.awt.image.BufferedImage;
 import java.awt.image.Raster;
 import java.io.IOException;
-import java.nio.file.Path;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -45,13 +45,13 @@ final class HcsQuality {
 
     static Report entries(List<ProjectImageEntry<BufferedImage>> entries, Set<String> objectIds, int patch,
                           BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
-        var inputs = new LinkedHashMap<Path, Map<String, ProjectImageEntry<BufferedImage>>>();
+        var inputs = new LinkedHashMap<URI, Map<String, ProjectImageEntry<BufferedImage>>>();
         var missing = new ArrayList<String>();
         for (var entry : entries) {
             check(cancelled);
             var builder = plateField(entry);
             if (builder != null) {
-                var fields = inputs.computeIfAbsent(HcsServerBuilder.root(builder.getURI()), key -> new LinkedHashMap<>());
+                var fields = inputs.computeIfAbsent(builder.getURI(), key -> new LinkedHashMap<>());
                 fields.merge(builder.getArgs()[1], entry, (first, next) -> objectIds.contains(next.getID()) ? next : first);
             } else {
                 missing.add(entry.getImageName() + " · no HCS plate position");
@@ -79,7 +79,7 @@ final class HcsQuality {
 
     static DefaultImageServerBuilder<?> plateField(ProjectImageEntry<BufferedImage> entry) {
         if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder
-                && builder.getURI() != null && "file".equalsIgnoreCase(builder.getURI().getScheme())
+                && builder.getURI() != null
                 && builder.getArgs() != null && builder.getArgs().length == 2
                 && HcsServerBuilder.FIELD_ARG.equals(builder.getArgs()[0])) return builder;
         return null;
@@ -133,7 +133,7 @@ final class HcsQuality {
                 executor.shutdownNow();
             }
         }
-        return new Validation(plate.root().toUri().toASCIIString(), plate.name(), fields.size(), skipped);
+        return new Validation(plate.location().toASCIIString(), plate.name(), fields.size(), skipped);
     }
 
     private static Outcome inspect(HcsPlate plate, HcsPlate.Field field, ProjectImageEntry<BufferedImage> entry,
@@ -143,9 +143,10 @@ final class HcsQuality {
         var label = field.label(plate);
         String warning = null;
         try {
-            if (plate.pico() == null) HcsIntegrity.validateZarr(plate, field, cancelled);
+            if (plate.pico() == null && plate.remote() == null) HcsIntegrity.validateZarr(plate, field, cancelled);
             try (var server = new HcsImageServer(plate, field)) {
                 if (server.pixels() instanceof PicoPixels pico) pico.validate(cancelled);
+                if (server.pixels() instanceof HcsRemotePixels remote) remote.validate(cancelled);
                 if (!measureField) return new Outcome(null, null, null);
                 PathObjectHierarchy hierarchy = null;
                 if (readObjects) {
@@ -176,7 +177,7 @@ final class HcsQuality {
     }
 
     private static Position position(HcsPlate plate, HcsPlate.Well well) {
-        return new Position(plate.root().toUri().toASCIIString(), plate.name(), well.id(),
+        return new Position(plate.location().toASCIIString(), plate.name(), well.id(),
                 plate.rows().indexOf(well.row()) + 1, plate.columns().indexOf(well.column()) + 1,
                 plate.rows().size(), plate.columns().size());
     }

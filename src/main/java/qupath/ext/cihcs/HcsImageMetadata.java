@@ -7,7 +7,7 @@ import qupath.lib.images.servers.ImageChannel;
 import qupath.lib.images.servers.ImageServerMetadata;
 
 import java.awt.image.BufferedImage;
-import java.nio.file.Path;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,7 +23,7 @@ final class HcsImageMetadata {
     private final HcsPixels pyramid;
     private final String source;
     private final double objective;
-    private final Path plate;
+    private final URI plate;
     private final HcsOmeXml.Image ome;
     private final List<Channel> channels;
     private final Map<String, String> details;
@@ -32,11 +32,22 @@ final class HcsImageMetadata {
 
     HcsImageMetadata(HcsPlate plate, HcsPlate.Field field, HcsPixels pyramid, JsonObject attributes) {
         this.pyramid = pyramid;
-        this.plate = plate.root();
+        this.plate = plate.location();
         ome = plate.omeImages().get(field.path());
         var pico = plate.pico();
-        source = pico == null ? "OME-NGFF" : "ImageXpress Pico";
-        objective = pico != null ? pico.acquisition().objective() : ome != null ? ome.magnification() : Double.NaN;
+        var remote = pyramid instanceof HcsRemotePixels value ? value : null;
+        source = remote != null ? "OMERO" : pico == null ? "OME-NGFF" : "ImageXpress Pico";
+        objective = remote != null ? remote.server.getMetadata().getMagnification()
+                : pico != null ? pico.acquisition().objective() : ome != null ? ome.magnification() : Double.NaN;
+        if (remote != null) {
+            channels = remote.server.getMetadata().getChannels().stream()
+                    .map(channel -> new Channel(channel, true, Double.NaN, Double.NaN, false)).toList();
+            details = Map.of("OMERO plate URI", plate.location().toASCIIString(), "OMERO image URI",
+                    plate.remote().images().get(field.path()).toASCIIString());
+            z = 0;
+            t = 0;
+            return;
+        }
         if (pico != null) {
             channels = pico.channels();
             details = pico.details();

@@ -28,8 +28,10 @@ final class HcsImageServer extends AbstractTileableImageServer {
     HcsImageServer(HcsPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         this.field = field;
-        group = plate.pico() == null ? HcsPlate.group(plate.root(), field.path()) : null;
-        pixels = group == null ? new PicoPixels(plate.pico(), field) : new HcsPyramid(group);
+        group = plate.pico() == null && plate.remote() == null ? HcsPlate.group(plate.root(), field.path()) : null;
+        var remote = plate.remote();
+        pixels = remote != null ? new HcsRemotePixels(remote.provider().openImage(remote.images().get(field.path())))
+                : group == null ? new PicoPixels(plate.pico(), field) : new HcsPyramid(group);
         hcsMetadata = new HcsImageMetadata(plate, field, pixels, group == null ? null : HcsPlate.attributes(group));
         var resolutions = pixels.resolutions();
         var base = resolutions.getFirst();
@@ -64,7 +66,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
 
     @Override public ImageServerMetadata getOriginalMetadata() { return metadata; }
     @Override public String getServerType() { return "CI HCS"; }
-    @Override public Collection<URI> getURIs() { return List.of(plate.root().toUri()); }
+    @Override public Collection<URI> getURIs() { return List.of(plate.location()); }
     @Override protected String createID() { return HcsServerBuilder.fieldId(plate, field); }
     @Override protected ServerBuilder<BufferedImage> createServerBuilder() { return HcsServerBuilder.builder(plate, field); }
 
@@ -75,6 +77,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
     }
 
     BufferedImage region(int level, int t, int z, int x, int y, int w, int h) throws IOException {
+        if (pixels instanceof HcsRemotePixels remote) return remote.region(level, t, z, y, x, h, w);
         var image = BufferedImageTools.createImage(w, h, getPixelType(), metadata.getChannels());
         for (int c = 0; c < nChannels(); c++)
             samples(image.getRaster(), c, pixels.read(level, t, c, z, y, x, h, w));
