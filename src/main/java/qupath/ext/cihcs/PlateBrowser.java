@@ -145,7 +145,10 @@ final class PlateBrowser extends VBox {
     private void openPlate(Path path) {
         status.setText("Reading plate metadata…");
         submit(() -> HcsPlate.open(path),
-                plate -> chooseImageType(plate, () -> installPlate(plate, true)), this::report);
+                plate -> chooseImageType(plate, () -> {
+                    installPlate(plate, true);
+                    HcsUi.rememberPlateParent(plate);
+                }), this::report);
     }
 
     private void chooseImageType(HcsPlate plate, Runnable confirmed) {
@@ -529,15 +532,8 @@ final class PlateBrowser extends VBox {
                 if (well != null) {
                     button.getStyleClass().add("ci-hcs-compound");
                     button.setOnAction(event -> {
-                        var parent = plates.get(plate.root());
-                        if (parent == null) { dialog.close(); return; }
-                        for (var branch : parent.getChildren()) for (var item : branch.getChildren())
-                            if (well.equals(item.getValue().well())) {
-                                branch.setExpanded(true);
-                                tree.getSelectionModel().select(item);
-                                tree.scrollTo(tree.getRow(item));
-                                dialog.close();
-                            }
+                        selectWell(plate, well);
+                        dialog.close();
                     });
                     submit(() -> plate.fields(well).size(), count -> {
                         button.setText(id + "\n" + count);
@@ -547,10 +543,35 @@ final class PlateBrowser extends VBox {
                 grid.add(button, x + 1, y + 1);
             }
         }
-        dialog.getDialogPane().setContent(new VBox(6, HcsUi.heading(plate.name()), HcsUi.scroll(grid)));
-        dialog.getDialogPane().setPrefSize(plate.columns().size() > 12 ? 1160 : 760, 600);
+        var overview = new HcsPlateOverview(plate, executor, well -> {
+            selectWell(plate, well);
+            dialog.close();
+        });
+        var overviewTab = new Tab("Plate overview", overview);
+        overviewTab.setId("ci-hcs-overview-tab");
+        var tabs = new TabPane(new Tab("Plate map", HcsUi.scroll(grid)), overviewTab);
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        overviewTab.selectedProperty().addListener((obs, previous, selected) -> overview.setShowing(selected));
+        dialog.setOnHidden(event -> overview.setShowing(false));
+        var body = new VBox(6, HcsUi.heading(plate.name()), tabs);
+        VBox.setVgrow(tabs, Priority.ALWAYS);
+        dialog.getDialogPane().setContent(body);
+        boolean dense = plate.columns().size() > 12;
+        dialog.getDialogPane().setPrefSize(dense ? 1160 : 970, dense ? 870 : 740);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
         dialog.show();
+    }
+
+    private void selectWell(HcsPlate plate, HcsPlate.Well well) {
+        var parent = plates.get(plate.root());
+        if (parent == null) return;
+        for (var row : parent.getChildren()) for (var item : row.getChildren()) {
+            if (!well.equals(item.getValue().well())) continue;
+            row.setExpanded(true);
+            tree.getSelectionModel().select(item);
+            tree.scrollTo(tree.getRow(item));
+            return;
+        }
     }
 
     private void updateLabelControls(ImageData<BufferedImage> image) {

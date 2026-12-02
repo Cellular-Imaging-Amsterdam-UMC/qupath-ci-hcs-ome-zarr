@@ -1,23 +1,29 @@
 package qupath.ext.cihcs;
 
 import java.awt.image.BufferedImage;
+import java.awt.image.Raster;
+import java.util.List;
 import java.io.IOException;
 
 final class HcsThumbnail {
     static BufferedImage render(HcsImageServer server) throws IOException {
         var metadata = server.hcsMetadata();
         var sample = server.contrastSample();
-        var raw = sample.pixels();
+        return render(sample.pixels(), metadata.channels(), sample.ranges(), 96);
+    }
+
+    static BufferedImage render(Raster raw, List<HcsImageMetadata.Channel> channels,
+                                List<HcsContrast.Range> ranges, int maxSize) {
         int width = raw.getWidth(), height = raw.getHeight();
-        double resize = Math.min(1, 96.0 / Math.max(width, height));
+        double resize = Math.min(1, (double) maxSize / Math.max(width, height));
         int targetW = Math.max(1, (int) Math.round(width * resize));
         int targetH = Math.max(1, (int) Math.round(height * resize));
         var rgb = new int[targetW * targetH];
-        var anyActive = metadata.channels().stream().anyMatch(HcsImageMetadata.Channel::active);
+        var anyActive = channels.stream().anyMatch(HcsImageMetadata.Channel::active);
         for (int band = 0; band < raw.getNumBands(); band++) {
-            var channel = metadata.channels().get(band);
+            var channel = channels.get(band);
             if (!channel.active() && anyActive) continue;
-            var range = sample.ranges().get(band);
+            var range = ranges.get(band);
             int color = channel.info().getColor();
             for (int y = 0; y < targetH; y++) for (int x = 0; x < targetW; x++) {
                 int i = y * targetW + x;

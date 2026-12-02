@@ -17,7 +17,7 @@ import java.util.Objects;
 
 /** Metadata-only representation of a local HCS screen. */
 record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
-                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico) {
+                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell) {
     record Acquisition(String name, String date) {}
     record Well(String row, String column, String path) {
         String id() { return row + displayColumn(column); }
@@ -59,7 +59,9 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
                         new Acquisition(text(value, "name", ""), text(value, "date_created", "")));
             }
             return new HcsPlate(root, text(plate, "name", root.getFileName().toString()), rows, columns,
-                    Collections.unmodifiableMap(wells), Map.copyOf(acquisitions), HcsOmeXml.read(root), null);
+                    Collections.unmodifiableMap(wells), Map.copyOf(acquisitions), HcsOmeXml.read(root), null,
+                    plate.get("field_count") instanceof com.google.gson.JsonPrimitive count && count.isNumber()
+                            ? Math.max(0, count.getAsInt()) : 0);
         } catch (RuntimeException error) {
             throw new IOException("Invalid HCS plate metadata: " + root.getFileName(), error);
         }

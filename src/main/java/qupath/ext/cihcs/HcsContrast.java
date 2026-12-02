@@ -22,10 +22,15 @@ final class HcsContrast {
         var level = resolutions.get(index);
         int width = Math.min(level.width(), 1024), height = Math.min(level.height(), 1024);
         var raster = server.region(index, metadata.t(), metadata.z(), 0, 0, width, height).getRaster();
+        return new Sample(raster, ranges(raster, metadata.channels(), 16384));
+    }
+
+    static List<Range> ranges(Raster raster, List<HcsImageMetadata.Channel> channels, int maxSamples) {
+        int width = raster.getWidth(), height = raster.getHeight();
         var ranges = new ArrayList<Range>();
-        int stride = Math.max(1, (int) Math.ceil(Math.sqrt((double) width * height / 16384)));
+        int stride = Math.max(1, (int) Math.ceil(Math.sqrt((double) width * height / maxSamples)));
         for (int band = 0; band < raster.getNumBands(); band++) {
-            var channel = metadata.channels().get(band);
+            var channel = channels.get(band);
             if (channel.hasWindow() && !channel.usesFullRange()) {
                 ranges.add(new Range(channel.low(), channel.high()));
                 continue;
@@ -44,7 +49,7 @@ final class HcsContrast {
             ranges.add(adapt ? new Range(low, high > low ? high : low + 1)
                     : new Range(channel.low(), channel.high()));
         }
-        return new Sample(raster, List.copyOf(ranges));
+        return List.copyOf(ranges);
     }
 
     static void apply(QuPathViewer viewer, HcsImageServer server, boolean restoreSaved) throws IOException {

@@ -160,7 +160,8 @@ final class PicoPlate {
             }
             if (channels.isEmpty()) throw new IOException("The Pico experiment has no recorded channels.");
             var pico = new PicoPlate(index, acquisition, timepoints, wells, zones, channels, channelIds, details);
-            return new HcsPlate(index, name, rows, columns, pico.wells, Map.of(), Map.of(), pico);
+            return new HcsPlate(index, name, rows, columns, pico.wells, Map.of(), Map.of(), pico,
+                    acquisition.sitesX() * acquisition.sitesY());
         } catch (SQLException | RuntimeException error) {
             throw new IOException("Could not read the Pico experiment index: " + index.getFileName(), error);
         }

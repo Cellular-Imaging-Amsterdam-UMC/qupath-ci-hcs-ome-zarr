@@ -244,6 +244,7 @@ final class PlateEditor {
             var next = new HcsSelection(HcsPlate.open(path));
             if (selection != null) next.importCells = selection.importCells;
             install(next);
+            HcsUi.rememberPlateParent(next.plate);
         });
     }
 

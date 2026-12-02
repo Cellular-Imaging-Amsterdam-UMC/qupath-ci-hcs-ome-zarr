@@ -80,6 +80,9 @@ try {
         def mapBounds = map.localToScene(map.boundsInLocal)
         assert Math.abs(zarrBounds.minY - picoBounds.minY) < 1
         assert zarrBounds.maxX <= picoBounds.minX
+        assert Math.abs(zarr.width - pico.width) <= 2
+        assert Math.abs(zarrBounds.minX - plates.localToScene(plates.insets.left, 0).x) <= 2
+        assert Math.abs(picoBounds.maxX - plates.localToScene(plates.width - plates.insets.right, 0).x) <= 2
         assert mapBounds.minY >= Math.max(zarrBounds.maxY, picoBounds.maxY)
         assert zarr.lookup('.text').text == 'Open OME-Zarr'
         assert pico.lookup('.text').text == 'Open PICO experiment.db'
@@ -87,6 +90,22 @@ try {
         assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db']
         javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(plates.snapshot(null, null), null),
                 'png', root.resolve('hcs-open-layout.png').toFile())
+    }
+    def openOverview = { String expected, int wells ->
+        onFx { control(plates, '.button', 'Plate map…').fire() }
+        def map = dialog('HCS Plate map')
+        onFx {
+            map.scene.root.applyCss()
+            def tabs = map.scene.lookup('.tab-pane')
+            def tab = tabs.tabs.find { it.id == 'ci-hcs-overview-tab' }
+            assert tab
+            tabs.selectionModel.select(tab)
+            assert map.scene.lookup('#ci-hcs-overview-mode').value.toString() == expected
+        }
+        waitFor("plate overview has $wells wells") {
+            onFx { map.scene.lookup('#ci-hcs-overview-status').text == "$wells wells loaded" }
+        }
+        map
     }
     def imageScale = { viewer ->
         def cal = viewer.imageData.server.pixelCalibration
@@ -124,6 +143,26 @@ try {
         def row = tree.root.children.first().children.first()
         row.expanded = true
         tree.selectionModel.select(row.children.first())
+    }
+    def trialOverview = openOverview('One field per well', 24)
+    onFx {
+        def hits = trialOverview.scene.root.lookupAll('.ci-hcs-overview-well').findAll { !it.disabled }
+        assert hits.size() == 24
+        assert hits.every { it.graphic.children.find { child -> child instanceof ImageView }.image != null }
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(trialOverview.scene.snapshot(null), null),
+                'png', root.resolve('trial5-plate-overview.png').toFile())
+        def mode = trialOverview.scene.lookup('#ci-hcs-overview-mode')
+        mode.value = mode.items.find { it.toString() == 'All fields' }
+    }
+    waitFor('all Trial5 fields rendered') {
+        onFx {
+            trialOverview.scene.lookup('#ci-hcs-overview-status').text == '24 wells loaded' &&
+                trialOverview.scene.root.lookupAll('.ci-hcs-overview-well').findAll { !it.disabled }
+                    .every { it.graphic.children.find { child -> child instanceof ImageView }.image != null }
+        }
+    }
+    onFx {
+        trialOverview.scene.root.lookupAll('.ci-hcs-overview-well').find { it.accessibleText == 'B02' }.fire()
     }
     waitFor('labeled well thumbnails') {
         onFx {
@@ -391,11 +430,29 @@ try {
         onFx {
             assert gui.getMenu('Extensions>CI HCS', false).items*.text.contains('Open PICO experiment.db')
             assert gui.getMenu('Extensions>CI HCS OME-Zarr', false) == null
-            addPlate.invoke(plates, readPlate.invoke(null, pico), true)
+            def openPicoPlate = plates.class.getDeclaredMethod('openPlate', Path)
+            openPicoPlate.accessible = true
+            openPicoPlate.invoke(plates, pico)
+        }
+        def picoType = dialog('HCS plate image type')
+        onFx {
+            picoType.scene.root.applyCss()
+            picoType.scene.root.lookupAll('.button').find { it instanceof Button && it.defaultButton }.fire()
+        }
+        onFx {
+            def pref = plates.class.classLoader.loadClass('qupath.ext.cihcs.HcsUi').getDeclaredMethod('initialPlateFolder', Path)
+            pref.accessible = true
+            assert pref.invoke(null, [null] as Object[]) == pico.toRealPath().parent.parent
             def tree = plates.lookup('.tree-view') as TreeView
             def row = tree.root.children.last().children.first()
             row.expanded = true
             tree.selectionModel.select(row.children.first())
+        }
+        def picoOverview = openOverview('All fields', 2)
+        onFx {
+            def second = picoOverview.scene.root.lookupAll('.ci-hcs-overview-well').find { it.accessibleText == 'A01' }
+            assert second.graphic.children.find { it instanceof ImageView }.image.width > 0
+            second.fire()
         }
         waitFor('Pico field thumbnails') {
             onFx { control(plates, '.ci-hcs-thumb', 'Field 0')?.graphic?.image != null }

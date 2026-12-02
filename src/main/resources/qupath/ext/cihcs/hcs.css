@@ -21,3 +21,10 @@
     -fx-background-radius: 6; -fx-padding: 5 10; -fx-font-weight: bold;
 }
 #ci-hcs-inline-preview { -fx-background-color: black; }
+
+.ci-hcs-overview-axis { -fx-font-size: 11px; -fx-font-weight: bold; -fx-padding: 3 4; }
+.ci-hcs-overview-well { -fx-padding: 1; -fx-background-radius: 4; }
+.ci-hcs-overview-well-id {
+    -fx-font-size: 9px; -fx-text-fill: #f0fff8; -fx-background-color: #20302fee;
+    -fx-padding: 0 2; -fx-background-radius: 3;
+}

@@ -21,6 +21,7 @@ import javafx.stage.Window;
 final class HcsUi {
     static final String OPEN_ZARR = "Open OME-Zarr";
     static final String OPEN_PICO = "Open PICO experiment.db";
+    private static final String LAST_PLATE_PARENT = "ci-hcs-last-plate-parent";
     static final ButtonType SAVE_STEP = new ButtonType("Save Step", ButtonBar.ButtonData.OK_DONE);
 
     static Node icon(String kind, int size) {
@@ -124,7 +125,7 @@ final class HcsUi {
         alert.show();
     }
 
-    static javafx.scene.layout.TilePane plateChooser(Window owner,
+    static javafx.scene.layout.GridPane plateChooser(Window owner,
             java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen) {
         var zarr = button(OPEN_ZARR, "open");
         var pico = button(OPEN_PICO, "open");
@@ -132,8 +133,23 @@ final class HcsUi {
         pico.setMaxWidth(Double.MAX_VALUE);
         zarr.setOnAction(event -> chooseZarr(zarr.getScene() == null ? owner : zarr.getScene().getWindow(), root.get(), chosen));
         pico.setOnAction(event -> chooseExperiment(pico.getScene() == null ? owner : pico.getScene().getWindow(), root.get(), chosen));
-        var buttons = new javafx.scene.layout.TilePane(7, 5, zarr, pico);
-        buttons.setPrefColumns(2);
+        var buttons = new javafx.scene.layout.GridPane();
+        buttons.setHgap(7);
+        buttons.setVgap(5);
+        for (int i = 0; i < 2; i++) {
+            var column = new javafx.scene.layout.ColumnConstraints();
+            column.setPercentWidth(50);
+            buttons.getColumnConstraints().add(column);
+        }
+        buttons.add(zarr, 0, 0);
+        buttons.add(pico, 1, 0);
+        buttons.widthProperty().addListener((obs, previous, width) -> {
+            boolean stack = width.doubleValue() < 2 * Math.max(zarr.prefWidth(-1), pico.prefWidth(-1)) + buttons.getHgap();
+            javafx.scene.layout.GridPane.setColumnSpan(zarr, stack ? 2 : 1);
+            javafx.scene.layout.GridPane.setColumnSpan(pico, stack ? 2 : 1);
+            javafx.scene.layout.GridPane.setColumnIndex(pico, stack ? 0 : 1);
+            javafx.scene.layout.GridPane.setRowIndex(pico, stack ? 1 : 0);
+        });
         return buttons;
     }
 
@@ -141,8 +157,8 @@ final class HcsUi {
                            java.util.function.Consumer<java.nio.file.Path> chosen) {
         var chooser = new javafx.stage.DirectoryChooser();
         chooser.setTitle(OPEN_ZARR);
-        if (root != null && root.getParent() != null && java.nio.file.Files.isDirectory(root.getParent()))
-            chooser.setInitialDirectory(root.getParent().toFile());
+        var initial = initialPlateFolder(root);
+        if (initial != null) chooser.setInitialDirectory(initial.toFile());
         var selected = chooser.showDialog(owner);
         if (selected != null) chosen.accept(selected.toPath());
     }
@@ -152,12 +168,35 @@ final class HcsUi {
         var chooser = new javafx.stage.FileChooser();
         chooser.setTitle(OPEN_PICO);
         chooser.getExtensionFilters().setAll(new javafx.stage.FileChooser.ExtensionFilter("Pico experiment files", "*.db"));
-        if (root != null) {
-            var initial = root.getParent();
-            if (initial != null && java.nio.file.Files.isDirectory(initial)) chooser.setInitialDirectory(initial.toFile());
-        }
+        var initial = initialPlateFolder(root);
+        if (initial != null) chooser.setInitialDirectory(initial.toFile());
         var selected = chooser.showOpenDialog(owner);
         if (selected != null) chosen.accept(selected.toPath());
+    }
+
+    static void rememberPlateParent(HcsPlate plate) {
+        var parent = plateParent(plate.root());
+        if (parent != null) qupath.lib.gui.prefs.PathPrefs.getUserPreferences().put(LAST_PLATE_PARENT, parent.toString());
+    }
+
+    static java.nio.file.Path initialPlateFolder(java.nio.file.Path fallbackRoot) {
+        var saved = qupath.lib.gui.prefs.PathPrefs.getUserPreferences().get(LAST_PLATE_PARENT, "");
+        if (!saved.isBlank()) {
+            try {
+                var old = java.nio.file.Path.of(saved);
+                if (java.nio.file.Files.isDirectory(old)) return old;
+            } catch (java.nio.file.InvalidPathException ignored) {
+                // Use the active plate when the saved path is no longer available.
+            }
+        }
+        return plateParent(fallbackRoot);
+    }
+
+    private static java.nio.file.Path plateParent(java.nio.file.Path root) {
+        if (root == null) return null;
+        var folder = java.nio.file.Files.isDirectory(root) ? root : root.getParent();
+        var parent = folder == null ? null : folder.getParent();
+        return parent != null && java.nio.file.Files.isDirectory(parent) ? parent : null;
     }
 
     private HcsUi() {}

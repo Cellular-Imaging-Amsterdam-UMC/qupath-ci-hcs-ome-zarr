@@ -24,8 +24,7 @@ final class PicoPixels implements HcsPixels {
     private record Tile(int x, int y, int z, int width, int height, int depth, long offset) {}
 
     private final PicoPlate plate;
-    private final int fieldX;
-    private final int fieldY;
+    private final int fieldId;
     private final Map<Plane, List<Tile>> tiles = new HashMap<>();
     private final List<Resolution> resolutions;
     private final List<Integer> nativeLevels;
@@ -37,9 +36,7 @@ final class PicoPixels implements HcsPixels {
     PicoPixels(PicoPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         var acquisition = plate.acquisition();
-        int fieldId = Integer.parseInt(field.id());
-        fieldX = Math.multiplyExact(fieldId % acquisition.sitesX(), acquisition.width());
-        fieldY = Math.multiplyExact(fieldId / acquisition.sitesX(), acquisition.height());
+        fieldId = Integer.parseInt(field.id());
         int bytes = 0, planes = 0;
         var levels = new TreeSet<Integer>();
         try (var connection = PicoPlate.connect(plate.index())) {
@@ -119,6 +116,13 @@ final class PicoPixels implements HcsPixels {
     }
 
     @Override public Object read(int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {
+        return readField(fieldId, level, t, c, z, y, x, height, width);
+    }
+
+    int[] readField(int field, int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {
+        var acquisition = plate.acquisition();
+        int fieldX = Math.multiplyExact(field % acquisition.sitesX(), acquisition.width());
+        int fieldY = Math.multiplyExact(field / acquisition.sitesX(), acquisition.height());
         int nativeLevel = nativeLevels.get(level), bin = 1 << nativeLevel;
         // The native index places fields in mosaic order. Pixels inside each field
         // use the transposed axes also exposed by the Pico OME export.
