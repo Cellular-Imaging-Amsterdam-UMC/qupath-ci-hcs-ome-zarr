@@ -68,6 +68,31 @@ try {
         gui.analysisTabPane.selectionModel.select(tab)
         tab.content
     }
+    def imageScale = { viewer ->
+        def cal = viewer.imageData.server.pixelCalibration
+        [cal.pixelWidthMicrons, cal.pixelHeightMicrons]
+    }
+    def channel = { viewer, int index ->
+        viewer.imageDisplay.availableChannels().find { it instanceof qupath.lib.display.DirectServerChannelInfo && it.channel == index }
+    }
+    def ranges = { viewer ->
+        (0..<viewer.imageData.server.nChannels()).collect {
+            def display = channel(viewer, it)
+            [display.minDisplay, display.maxDisplay]
+        }
+    }
+    def fullField = { viewer ->
+        def server = viewer.imageData.server
+        def fit = Math.max(server.width / viewer.view.width, server.height / viewer.view.height)
+        assert viewer.downsampleFactor >= fit - 0.02
+    }
+    def calibration = plates.class.classLoader.loadClass('qupath.ext.cihcs.HcsPlateCalibration')
+    def pair = plates.class.classLoader.loadClass('qupath.ext.cihcs.HcsPlateCalibration$PixelSize')
+    def pixelSize = pair.getDeclaredConstructor(Double.TYPE, Double.TYPE)
+    pixelSize.accessible = true
+    def remember = calibration.getDeclaredMethod('remember', Path, pair)
+    remember.accessible = true
+    remember.invoke(null, labeled.toRealPath(), pixelSize.newInstance(0.345d, 0.345d))
     def plateClass = plates.class.classLoader.loadClass('qupath.ext.cihcs.HcsPlate')
     def readPlate = plateClass.getDeclaredMethod('open', Path)
     readPlate.accessible = true
@@ -181,8 +206,76 @@ try {
         assert gui.imageData.hierarchy.detectionObjects.size() == 552
     }
     onFx {
+        def tree = plates.lookup('.tree-view') as TreeView
+        def row = tree.root.children.first().children.find { it.value.toString() == 'D' }
+        row.expanded = true
+        tree.selectionModel.select(row.children.find { it.value.toString() == '07' })
+    }
+    waitFor('D07 thumbnails') { onFx { control(plates, '.ci-hcs-thumb', 'Field 2') != null } }
+    def trialRanges = onFx {
+        control(plates, '.ci-hcs-thumb', 'Field 2').fire()
+        def viewer = previewViewer()
+        assert imageScale(viewer) == [0.345d, 0.345d]
+        fullField(viewer)
+        def values = ranges(viewer)
+        assert values[1][0] > 150 && values[1][1] < 400
+        assert values[2][1] < 125
+        println 'TRIAL5_D07_2_CONTRAST ' + values
+        control(plates, '.button', 'Add to project').fire()
+        values
+    }
+    onFx {
+        assert ranges(gui.viewer) == trialRanges
+        assert imageScale(gui.viewer) == [0.345d, 0.345d]
+        fullField(gui.viewer)
+        def entry = project.getEntry(gui.imageData)
+        gui.viewer.imageDisplay.setMinMaxDisplay(channel(gui.viewer, 1), 0f, 3294f)
+        gui.viewer.imageDisplay.setMinMaxDisplay(channel(gui.viewer, 2), 17f, 113f)
+        entry.saveImageData(gui.imageData)
+        control(plates, '.button', 'Close plate').fire()
+        assert gui.imageData == null && (plates.lookup('.tree-view') as TreeView).root.children.empty
+        assert project.imageList.size() == 2
+        assert gui.openImageEntry(entry)
+    }
+    onFx {
+        assert ranges(gui.viewer)[1] == trialRanges[1]
+        assert ranges(gui.viewer)[2] == [17f, 113f]
+        assert (plates.lookup('.tree-view') as TreeView).root.children.empty
+        assert imageScale(gui.viewer) == [0.345d, 0.345d]
         gui.imageData.setChanged(false)
         gui.viewer.setImageData(null)
+        gui.setProject(null)
+        gui.setProject(project)
+    }
+    onFx {
+        assert (plates.lookup('.tree-view') as TreeView).root.children.empty
+        addPlate.invoke(plates, readPlate.invoke(null, small), true)
+        def tree = plates.lookup('.tree-view') as TreeView
+        def row = tree.root.children.first().children.first()
+        row.expanded = true
+        tree.selectionModel.select(row.children.first())
+    }
+    waitFor('small plate thumbnails') { onFx { control(plates, '.ci-hcs-thumb', 'Field 0') != null } }
+    def smallRanges = onFx {
+        control(plates, '.ci-hcs-thumb', 'Field 0').fire()
+        def viewer = previewViewer()
+        assert imageScale(viewer) == [0.345d, 0.345d]
+        fullField(viewer)
+        def values = ranges(viewer)
+        assert values.size() == 2 && values.every { it[1] > it[0] && it[1] < 2000 }
+        println 'CELLS_A01_0_CONTRAST ' + values
+        control(plates, '.button', 'Add to project').fire()
+        values
+    }
+    onFx {
+        assert ranges(gui.viewer) == smallRanges
+        assert imageScale(gui.viewer) == [0.345d, 0.345d]
+        fullField(gui.viewer)
+        assert project.imageList.size() == 3
+        control(plates, '.button', 'Close plate').fire()
+        assert gui.imageData == null && (plates.lookup('.tree-view') as TreeView).root.children.empty
+    }
+    onFx {
         addPlate.invoke(plates, readPlate.invoke(null, fixture), true)
         gui.getMenu('Extensions>CI Workflow', false).items.first().fire()
     }
@@ -256,7 +349,7 @@ try {
         onFx { workflow.scene.lookup('#workflow-status').text.startsWith('Finished') }
     }
     onFx {
-        assert project.imageList.size() == 4
+        assert project.imageList.size() == 6
         def fixtureImages = project.imageList.findAll { it.metadata['HCS plate'] == 'Workflow fixture' }
         assert fixtureImages.size() == 3
         assert fixtureImages.every { it.metadata['HCS well content'] == 'CTL' && it.metadata['HCS well'] != 'B02' }

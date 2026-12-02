@@ -15,7 +15,6 @@ import qupath.lib.images.ImageData;
 
 import java.awt.image.BufferedImage;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,6 +45,7 @@ final class PlateBrowser extends VBox {
     private final Label wellTitle = new Label("Well overview");
     private final TilePane previews = new TilePane(7, 7);
     private final FlowPane labelOptions = new FlowPane(7, 5);
+    private final Button closePlateButton = HcsUi.button("Close plate", "close");
     private final Button mapButton = HcsUi.button("Plate map…", "plate");
     private final Button typeButton = HcsUi.button("Image type…", "plate");
     private final Button calibrationButton = HcsUi.button("Calibration…", "plate");
@@ -78,7 +78,9 @@ final class PlateBrowser extends VBox {
         });
         calibrationButton.setDisable(true);
         calibrationButton.setOnAction(event -> chooseCalibration());
-        var actions = new FlowPane(7, 5, open, mapButton, typeButton, calibrationButton);
+        closePlateButton.setDisable(true);
+        closePlateButton.setOnAction(event -> closePlate());
+        var actions = new FlowPane(7, 5, open, closePlateButton, mapButton, typeButton, calibrationButton);
 
         tree.setShowRoot(false);
         tree.setMinHeight(100);
@@ -125,7 +127,6 @@ final class PlateBrowser extends VBox {
         });
         gui.projectProperty().addListener((obs, old, project) -> {
             closePreview();
-            findProjectPlates();
             updateRegistration(displayViewer().getImageData());
         });
         gui.readOnlyProperty().addListener((obs, old, readOnly) -> updateRegistration(displayViewer().getImageData()));
@@ -134,7 +135,6 @@ final class PlateBrowser extends VBox {
         VBox.setVgrow(split, Priority.ALWAYS);
         getChildren().addAll(actions, split, imageControls, status);
         updateLabelControls(gui.getImageData());
-        findProjectPlates();
     }
 
     Path selectedPlate() { return activePlate == null ? null : activePlate.root(); }
@@ -213,41 +213,45 @@ final class PlateBrowser extends VBox {
         }
     }
 
-    private void findProjectPlates() {
-        var project = gui.getProject();
-        if (project == null) return;
-        var uris = new java.util.LinkedHashSet<java.net.URI>();
-        for (var entry : project.getImageList()) {
-            var builder = entry.getServerBuilder();
-            if (builder != null) builder.getURIs().stream().filter(uri -> "file".equals(uri.getScheme())
-                    && uri.getPath().endsWith(".zarr/")).forEach(uris::add);
-        }
-        var seen = java.util.Set.copyOf(plates.keySet());
-        submit(() -> {
-            var values = new ArrayList<HcsPlate>();
-            for (var uri : uris) {
-                try {
-                    var path = HcsServerBuilder.root(uri);
-                    if (!seen.contains(path) && Files.exists(path) && HcsPlate.isPlate(path)) values.add(HcsPlate.open(path));
-                } catch (Exception error) {
-                    org.slf4j.LoggerFactory.getLogger(PlateBrowser.class).debug("Cannot restore HCS plate {}", uri, error);
-                }
-            }
-            return values;
-        }, values -> {
-            if (gui.getProject() == project) values.forEach(plate -> installPlate(plate, false));
-        }, this::report);
+    private void closePlate() {
+        var plate = activePlate;
+        if (plate == null) return;
+        try {
+            var viewer = gui.getViewer();
+            var shown = viewer.getImageData();
+            boolean closeImage = fromPlate(shown, plate);
+            if (closeImage && !mayReplace(shown)) return;
+            if (inlinePreview != null && fromPlate(inlinePreview.viewer().getImageData(), plate)) closePreview();
+            if (closeImage) viewer.setImageData(null);
+
+            loadedWells.keySet().removeIf(item -> item.getValue().plate().root().equals(plate.root()));
+            tree.getSelectionModel().clearSelection();
+            root.getChildren().remove(plates.remove(plate.root()));
+            if (tree.getSelectionModel().getSelectedItem() == null) select(null);
+            status.setText("Closed " + plate.name());
+        } catch (Exception error) { report(error); }
+    }
+
+    private static boolean fromPlate(ImageData<BufferedImage> image, HcsPlate plate) {
+        return image != null && image.getServer() instanceof HcsImageServer server
+                && server.plate().root().equals(plate.root());
+    }
+
+    private boolean isOpen(TreeItem<Node> item) {
+        var branch = item;
+        while (branch.getParent() != null && branch.getParent() != root) branch = branch.getParent();
+        return plates.get(item.getValue().plate().root()) == branch;
     }
 
     private void select(TreeItem<Node> item) {
-        if (item == null || item.getValue() == null) return;
-        var node = item.getValue();
-        activePlate = node.plate();
-        mapButton.setDisable(false);
-        typeButton.setDisable(false);
-        calibrationButton.setDisable(false);
-        updatePlateType(activePlate);
-        var well = node.well() == null ? null : node.field() == null ? item : item.getParent();
+        var node = item == null ? null : item.getValue();
+        activePlate = node == null ? null : node.plate();
+        closePlateButton.setDisable(activePlate == null);
+        mapButton.setDisable(activePlate == null);
+        typeButton.setDisable(activePlate == null);
+        calibrationButton.setDisable(activePlate == null);
+        if (activePlate != null) updatePlateType(activePlate);
+        var well = node == null || node.well() == null ? null : node.field() == null ? item : item.getParent();
         if (well != null && well.getParent().getValue().well() != null) well = well.getParent();
         if (well == activeWell) return;
         activeWell = well;
@@ -265,6 +269,7 @@ final class PlateBrowser extends VBox {
             return;
         }
         submit(() -> node.plate().fields(node.well()), values -> {
+            if (!isOpen(item)) return;
             if (loadedWells.putIfAbsent(item, values) == null)
                 item.getChildren().setAll(values.stream().map(field ->
                         new TreeItem<>(new Node("Field " + field.id(), node.plate(), node.well(), field),
@@ -337,15 +342,15 @@ final class PlateBrowser extends VBox {
                     data.setImageType(HcsImageTypes.compatible(type, server.nChannels()));
                     server.hcsMetadata().applyDetails(data);
                 }
-                if (HcsPlateCalibration.preferred(plate.root()) != null) server.hcsMetadata().updatePixelSize(data);
                 data.setChanged(false);
             }
             try {
                 viewer.setImageData(data);
                 if (fresh && data.getServer() instanceof HcsImageServer server) {
-                    server.hcsMetadata().applyDisplay(viewer);
-                    data.setChanged(false);
+                    viewer.setZPosition(server.hcsMetadata().z());
+                    viewer.setTPosition(server.hcsMetadata().t());
                 }
+                viewer.zoomToFit();
             } catch (Exception error) {
                 if (viewer.getImageData() != data) data.getServer().close();
                 throw error;
@@ -360,6 +365,18 @@ final class PlateBrowser extends VBox {
     private void nativeViewerChanged() {
         if (inlinePreview != null) closePreview();
         else updateLabelControls(gui.getImageData());
+        var viewer = gui.getViewer();
+        var image = viewer.getImageData();
+        if (image == null || !(image.getServer() instanceof HcsImageServer server)) return;
+        Platform.runLater(() -> {
+            if (viewer.getImageData() != image) return;
+            var changed = image.isChanged();
+            try {
+                server.hcsMetadata().updatePixelSize(image);
+                HcsContrast.apply(viewer, server, true);
+            } catch (Exception error) { report(error); }
+            finally { image.setChanged(changed); }
+        });
     }
 
     private void preview(HcsPlate plate, HcsPlate.Field field) throws Exception {
@@ -379,7 +396,10 @@ final class PlateBrowser extends VBox {
             }
             var preview = inlinePreview.viewer();
             preview.setImageData(data);
-            server.hcsMetadata().applyDisplay(preview);
+            preview.setZPosition(server.hcsMetadata().z());
+            preview.setTPosition(server.hcsMetadata().t());
+            HcsContrast.apply(preview, server, false);
+            preview.zoomToFit();
             data.setChanged(false);
             closePreviewButton.setVisible(true);
             updateLabelControls(data);
@@ -464,6 +484,7 @@ final class PlateBrowser extends VBox {
                 gui.getViewerManager().setActiveViewer(main);
                 main.setZPosition(z);
                 main.setTPosition(t);
+                main.zoomToFit();
                 closePreview();
             } else updateRegistration(image);
             status.setText("Added " + server.field().label(server.plate()) + " to the project.");
@@ -512,6 +533,7 @@ final class PlateBrowser extends VBox {
                     button.getStyleClass().add("ci-hcs-compound");
                     button.setOnAction(event -> {
                         var parent = plates.get(plate.root());
+                        if (parent == null) { dialog.close(); return; }
                         for (var branch : parent.getChildren()) for (var item : branch.getChildren())
                             if (well.equals(item.getValue().well())) {
                                 branch.setExpanded(true);
@@ -543,7 +565,6 @@ final class PlateBrowser extends VBox {
         showLabels.setDisable(true);
         opacity.setDisable(true);
         if (image == null || !(image.getServer() instanceof HcsImageServer server)) return;
-        installPlate(server.plate(), false);
         try {
             var names = HcsLabels.names(server);
             showLabels.setDisable(names.isEmpty());

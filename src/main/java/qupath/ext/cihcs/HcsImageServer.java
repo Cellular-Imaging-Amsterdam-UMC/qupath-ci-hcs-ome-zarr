@@ -23,6 +23,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
     private final HcsPyramid pyramid;
     private final ImageServerMetadata metadata;
     private final HcsImageMetadata hcsMetadata;
+    private HcsContrast.Sample contrastSample;
 
     HcsImageServer(HcsPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
@@ -54,6 +55,11 @@ final class HcsImageServer extends AbstractTileableImageServer {
     Path group() { return group; }
     HcsPyramid pyramid() { return pyramid; }
     HcsImageMetadata hcsMetadata() { return hcsMetadata; }
+
+    synchronized HcsContrast.Sample contrastSample() throws IOException {
+        if (contrastSample == null) contrastSample = HcsContrast.sample(this);
+        return contrastSample;
+    }
 
     ImageData<BufferedImage> createImageData(ImageData.ImageType type) {
         var data = new ImageData<BufferedImage>(this, HcsImageTypes.compatible(type, nChannels()));

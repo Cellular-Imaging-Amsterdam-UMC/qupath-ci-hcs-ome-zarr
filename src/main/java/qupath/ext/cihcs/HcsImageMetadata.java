@@ -2,8 +2,6 @@ package qupath.ext.cihcs;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import qupath.lib.display.DirectServerChannelInfo;
-import qupath.lib.gui.viewer.QuPathViewer;
 import qupath.lib.images.ImageData;
 import qupath.lib.images.servers.ImageChannel;
 import qupath.lib.images.servers.ImageServerMetadata;
@@ -18,7 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 final class HcsImageMetadata {
-    record Channel(ImageChannel info, boolean active, double low, double high) {
+    record Channel(ImageChannel info, boolean active, double low, double high, boolean usesFullRange) {
         boolean hasWindow() { return Double.isFinite(low) && Double.isFinite(high) && high > low; }
     }
 
@@ -49,8 +47,10 @@ final class HcsImageMetadata {
                     : ImageChannel.getDefaultChannelColor(c);
             var active = !"false".equalsIgnoreCase(HcsPlate.text(info, "active", "true"));
             var window = object(info.get("window"));
-            styles.add(new Channel(ImageChannel.getInstance(name, color), active,
-                    number(window.get("start")), number(window.get("end"))));
+            var low = number(window.get("start"));
+            var high = number(window.get("end"));
+            styles.add(new Channel(ImageChannel.getInstance(name, color), active, low, high,
+                    low == number(window.get("min")) && high == number(window.get("max"))));
         }
         channels = List.copyOf(styles);
         var render = object(omero.get("rdefs"));
@@ -107,24 +107,6 @@ final class HcsImageMetadata {
 
     void applyDetails(ImageData<BufferedImage> data) {
         details().forEach(data::setProperty);
-    }
-
-    void applyDisplay(QuPathViewer viewer) {
-        var display = viewer.getImageDisplay();
-        // Keep QuPath's brightfield rendering controls intact.
-        if (viewer.getImageData() != null && !viewer.getImageData().isBrightfield()) {
-            var hasActive = channels.stream().anyMatch(Channel::active);
-            for (var option : List.copyOf(display.availableChannels())) {
-                if (!(option instanceof DirectServerChannelInfo direct)) continue;
-                int index = direct.getChannel();
-                if (index < 0 || index >= channels.size()) continue;
-                var channel = channels.get(index);
-                if (channel.hasWindow()) display.setMinMaxDisplay(option, (float) channel.low(), (float) channel.high());
-                if (hasActive) display.setChannelSelected(option, channel.active());
-            }
-        }
-        viewer.setZPosition(z);
-        viewer.setTPosition(t);
     }
 
     void updatePixelSize(ImageData<BufferedImage> data) {

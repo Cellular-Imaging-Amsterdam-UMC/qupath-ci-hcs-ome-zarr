@@ -49,6 +49,8 @@ final class HcsInlinePreview implements AutoCloseable {
         host.heightProperty().addListener(resize);
         host.sceneProperty().addListener(moved);
         layout();
+        layer.applyCss();
+        layer.layout();
         top();
     }
 
