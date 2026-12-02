@@ -6,8 +6,11 @@ import javafx.concurrent.Task;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.geometry.Point2D;
 import javafx.scene.Group;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ChoiceBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
@@ -16,6 +19,8 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.input.ScrollEvent;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Priority;
@@ -57,6 +62,10 @@ final class HcsPlateOverview extends VBox {
     private final ScrollPane scroll;
     private final Scale plateScale = new Scale();
     private final Label zoomLabel = new Label();
+    private Point2D dragStart;
+    private double dragH, dragV;
+    private ButtonBase pressedWell;
+    private boolean dragging;
 
     HcsPlateOverview(HcsPlate plate, Executor executor, Consumer<HcsPlate.Well> openWell) {
         this.plate = plate;
@@ -77,6 +86,7 @@ final class HcsPlateOverview extends VBox {
         scroll = HcsUi.scroll(centeredPlate);
         scroll.setId("ci-hcs-overview-scroll");
         scroll.setFitToHeight(true);
+        scroll.setPannable(false);
         scroll.setMinSize(0, 0);
         VBox.setVgrow(scroll, Priority.ALWAYS);
         plateGrid.layoutBoundsProperty().addListener(obs -> updateFit());
@@ -85,21 +95,24 @@ final class HcsPlateOverview extends VBox {
         scroll.insetsProperty().addListener(obs -> updateFit());
         scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
             if (event.isControlDown() && event.getDeltaY() != 0) {
-                setZoom(zoomLevel + (event.getDeltaY() > 0 ? 1 : -1));
+                changeZoom(zoomLevel + (event.getDeltaY() > 0 ? 1 : -1),
+                        new Point2D(event.getSceneX(), event.getSceneY()));
                 event.consume();
             }
         });
+
+        installPanning();
 
         var zoomOut = new Button("−");
         zoomOut.setId("ci-hcs-overview-zoom-out");
         zoomOut.setAccessibleText("Zoom out");
         zoomOut.setTooltip(new Tooltip("Zoom out"));
-        zoomOut.setOnAction(event -> setZoom(zoomLevel - 1));
+        zoomOut.setOnAction(event -> changeZoom(zoomLevel - 1, viewportCenter()));
         var zoomIn = new Button("+");
         zoomIn.setId("ci-hcs-overview-zoom-in");
         zoomIn.setAccessibleText("Zoom in");
         zoomIn.setTooltip(new Tooltip("Zoom in or Ctrl+scroll"));
-        zoomIn.setOnAction(event -> setZoom(zoomLevel + 1));
+        zoomIn.setOnAction(event -> changeZoom(zoomLevel + 1, viewportCenter()));
         var fit = new Button("Fit plate");
         fit.setId("ci-hcs-overview-fit");
         fit.setOnAction(event -> setZoom(0));
@@ -134,6 +147,67 @@ final class HcsPlateOverview extends VBox {
         }
         zoomLabel.setText(Math.round(ZOOM_LEVELS[zoomLevel] * 100) + "%");
         updateFit();
+    }
+
+    private Point2D viewportCenter() {
+        var viewport = scroll.lookup(".viewport");
+        if (viewport == null) return null;
+        var bounds = viewport.getLayoutBounds();
+        return viewport.localToScene(bounds.getCenterX(), bounds.getCenterY());
+    }
+
+    private void changeZoom(int level, Point2D cursor) {
+        if (zoomLevel == Math.clamp(level, 0, ZOOM_LEVELS.length - 1)) return;
+        var anchor = cursor == null ? null : plateGrid.sceneToLocal(cursor);
+        setZoom(level);
+        if (anchor == null || zoomLevel == 0) return;
+        scroll.layout();
+        var moved = plateGrid.localToScene(anchor).subtract(cursor);
+        pan(moved.getX(), moved.getY(), scroll.getHvalue(), scroll.getVvalue());
+    }
+
+    private void installPanning() {
+        scroll.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            dragStart = null;
+            pressedWell = null;
+            dragging = false;
+            var viewport = scroll.lookup(".viewport");
+            if (zoomLevel == 0 || event.getButton() != MouseButton.PRIMARY || viewport == null
+                    || !viewport.getLayoutBounds().contains(viewport.sceneToLocal(event.getSceneX(), event.getSceneY()))) return;
+            dragStart = new Point2D(event.getSceneX(), event.getSceneY());
+            dragH = scroll.getHvalue();
+            dragV = scroll.getVvalue();
+            if (event.getTarget() instanceof Node node) {
+                for (var item = node; item != null && item != scroll; item = item.getParent()) {
+                    if (item instanceof ButtonBase button) { pressedWell = button; break; }
+                }
+            }
+        });
+        scroll.addEventFilter(MouseEvent.MOUSE_DRAGGED, event -> {
+            if (dragStart == null || !event.isPrimaryButtonDown()) return;
+            var distance = dragStart.subtract(event.getSceneX(), event.getSceneY());
+            if (!dragging && distance.magnitude() < 5) return;
+            if (pressedWell != null) pressedWell.disarm();
+            dragging = true;
+            pan(distance.getX(), distance.getY(), dragH, dragV);
+            event.consume();
+        });
+        scroll.addEventFilter(MouseEvent.MOUSE_RELEASED, event -> {
+            dragStart = null;
+            if (dragging) event.consume();
+        });
+        scroll.addEventFilter(MouseEvent.MOUSE_CLICKED, event -> {
+            if (dragging) { dragging = false; event.consume(); }
+        });
+    }
+
+    private void pan(double x, double y, double h, double v) {
+        var visible = scroll.getViewportBounds();
+        var content = scroll.getContent().getLayoutBounds();
+        double width = content.getWidth() - visible.getWidth();
+        double height = content.getHeight() - visible.getHeight();
+        if (width > 0) scroll.setHvalue(Math.clamp(h + x / width, 0, 1));
+        if (height > 0) scroll.setVvalue(Math.clamp(v + y / height, 0, 1));
     }
 
     private void updateFit() {

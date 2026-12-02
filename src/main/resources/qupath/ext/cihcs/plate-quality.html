@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HCS Plate Quality</title>
+<style>
+:root{color-scheme:dark;font:15px system-ui;background:#1a2223;color:#eaf4f1}
+body{max-width:1260px;margin:26px auto;padding:0 20px} header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:28px;margin:0}h2{font-size:17px;margin:0 0 12px}p{line-height:1.55}small{color:#bed5d0}
+a{color:#8ce5ce;margin-right:12px} .panel{border:1px solid #415653;background:#263333;padding:15px;margin-top:16px;border-radius:8px}
+.controls{display:flex;gap:12px;flex-wrap:wrap}select{font:inherit;background:#182626;color:inherit;padding:5px;border:1px solid #63948a;border-radius:5px}
+table{border-collapse:separate;border-spacing:3px;font-size:12px}th{font-weight:600}.well{min-width:31px;height:29px;font-size:10px;border-radius:3px;text-align:center;background:#394747}
+.heatmap{overflow:auto}.plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:16px}
+.plot svg{width:100%;height:auto;color:#d9eae5}.plot text{fill:currentColor;font:12px system-ui}
+pre{white-space:pre-wrap;font:inherit}.muted{color:#c3d6d1}summary{cursor:pointer}
+</style>
+<body>
+<header><h1>HCS Plate Quality</h1><nav><a href="fields.csv">Field CSV</a><a href="wells.csv">Well CSV</a><a href="gradients.csv">Gradient CSV</a></nav></header>
+<p id="coverage"></p>
+<div class="controls"><label>Plate <select id="plate"></select></label><label>Metric <select id="metric"></select></label></div>
+<section class="panel"><h2>Well heatmap</h2><p id="stat" class="muted"></p><div id="map" class="heatmap"></div></section>
+<div class="plots"><section class="panel plot"><h2>Mean by row</h2><div id="rows"></div></section>
+<section class="panel plot"><h2>Mean by column</h2><div id="columns"></div></section></div>
+<section class="panel"><h2>Spatial quality summary</h2><p id="gradient"></p><small>Slopes are in metric units per row or column. Perimeter wells use the physical plate border. Values use observed wells only. A gradient can reflect the experimental layout as well as an acquisition effect.</small></section>
+<section class="panel"><h2>Measurement notes</h2><p>Raw metrics use up to nine %%PATCH%% × %%PATCH%% patches at full resolution on each field’s default Z/T plane. Focus is normalized Laplacian variance and is best compared within a channel and acquisition. Saturation uses the declared bit depth or integer pixel ceiling. Well values are medians across fields except for the sum of cells. Cells are native QuPath cell objects. Other detections and annotations are counted separately. Missing object coverage remains blank in the reports.</p>
+<details id="omissions"><summary>Fields omitted</summary><pre></pre></details></section>
+<script id="data" type="application/json">%%REPORT%%</script>
+<script>
+const report=JSON.parse(document.getElementById('data').textContent);
+const byId=id=>document.getElementById(id);
+const plate=byId('plate'), metric=byId('metric');
+const plateNames=new Map(report.wells.map(w=>[w.position.source,w.position.plate]));
+const format=value=>value==null?'—':Number(value).toLocaleString(undefined,{maximumSignificantDigits:4});
+function option(select,key,title){const el=document.createElement('option');el.value=key;el.textContent=title;select.append(el);}
+for(const [id,title] of plateNames)option(plate,id,title);
+function current(){return report.wells.filter(w=>w.position.source===plate.value);}
+function configure(){metric.replaceChildren();const metrics=[...new Set(current().flatMap(w=>Object.keys(w.metrics)))];for(const key of metrics)option(metric,key,key);if(metrics.includes('Cells / measured field'))metric.value='Cells / measured field';draw();}
+function draw(){
+ const wells=current(), key=metric.value, p=wells[0].position, observed=wells.filter(w=>Number.isFinite(w.metrics[key]));
+ const values=observed.map(w=>w.metrics[key]); const lo=Math.min(...values), hi=Math.max(...values);
+ const fields=report.fields.filter(f=>f.position.source===plate.value);
+ byId('coverage').textContent=wells.length+' measured wells · '+fields.length+' fields · '+fields.filter(f=>f.objectCoverage).length+' fields with object coverage';
+ const positions=new Map(observed.map(w=>[w.position.row+','+w.position.column,w]));
+ const table=document.createElement('table');
+ const th=(tr,value)=>{const el=document.createElement('th');el.textContent=value;tr.append(el);};
+ const header=table.insertRow();th(header,'');for(let c=1;c<=p.columns;c++)th(header,String(c).padStart(2,'0'));
+ for(let r=1;r<=p.rows;r++){
+  const tr=table.insertRow();let label='',index=r;
+  while(index>0){index--;label=String.fromCharCode(65+(index%26))+label;index=Math.floor(index/26);}
+  th(tr,label);
+  for(let c=1;c<=p.columns;c++){
+   const cell=tr.insertCell();cell.className='well';const w=positions.get(r+','+c);if(!w)continue;
+   const val=w.metrics[key], a=hi===lo?.5:(val-lo)/(hi-lo);
+   cell.style.background='hsl('+(185-155*a)+',55%,'+(26+22*a)+'%)';
+   cell.textContent=format(val);cell.title=w.position.well+' · '+key+' '+format(val)+' · '+w.fields+' fields';
+  }
+ }
+ byId('map').replaceChildren(table);
+ byId('stat').textContent=values.length?'Range '+format(lo)+' to '+format(hi)+' · '+values.length+' wells with values':'No values for this metric.';
+ plot('rows',observed,key,'row');plot('columns',observed,key,'column');
+ const summaries=report.gradients.filter(g=>g.source===p.source&&g.metric===key);
+ byId('gradient').replaceChildren();
+ if(!summaries.length)byId('gradient').textContent='At least three measured wells are needed for a spatial summary.';
+ for(const g of summaries){
+  const para=document.createElement('p');
+  para.textContent=g.scope+' · Row slope '+format(g.rowSlope)+' (r '+format(g.rowR)+') · Column slope '+format(g.columnSlope)+' (r '+format(g.columnR)+') · Edge minus interior '+format(g.edgeDifference)+' · CV '+format(g.cvPercent)+'%';
+  byId('gradient').append(para);
+ }
+}
+function plot(id,wells,key,axis){
+ const points=new Map();
+ for(const w of wells){const coord=w.position[axis], a=points.get(coord)||[0,0];a[0]+=w.metrics[key];a[1]++;points.set(coord,a);}
+ const data=[...points].sort((a,b)=>a[0]-b[0]).map(([i,v])=>[i,v[0]/v[1]]);
+ const root=byId(id);root.replaceChildren(); if(!data.length){root.textContent='No values';return;}
+ const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 500 170');
+ const elt=(name,attrs,text)=>{const e=document.createElementNS(ns,name);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text)e.textContent=text;svg.append(e);};
+ const lo=Math.min(...data.map(x=>x[1])), hi=Math.max(...data.map(x=>x[1]));
+ const x=i=>48+430*(i-data[0][0])/Math.max(1,data.at(-1)[0]-data[0][0]);
+ const y=v=>140-122*(v-lo)/(hi===lo?1:hi-lo);
+ elt('path',{d:'M48 14v128h430',stroke:'#9baead',fill:'none'});
+ elt('polyline',{points:data.map(([i,v])=>x(i)+','+y(v)).join(' '),stroke:'#77dcc4','stroke-width':3,fill:'none'});
+ for(const [i,v] of data)elt('circle',{cx:x(i),cy:y(v),r:3,fill:'#b1f5df'});
+ elt('text',{x:2,y:24},format(hi));elt('text',{x:2,y:140},format(lo));
+ elt('text',{x:48,y:162},String(data[0][0]));elt('text',{x:470,y:162},String(data.at(-1)[0]));root.append(svg);
+}
+const omissions=byId('omissions');
+omissions.hidden=!report.omissions.length;
+omissions.querySelector('pre').textContent=report.omissions.join('\n');
+plate.addEventListener('change',configure);metric.addEventListener('change',draw);configure();
+</script></body></html>

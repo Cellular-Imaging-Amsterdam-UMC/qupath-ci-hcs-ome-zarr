@@ -14,3 +14,4 @@ The optional imageType setting uses a QuPath ImageType enum name, such as FLUORE
 The optional boolean importCells defaults to false. With CI Workflow 0.1.5 or newer, enable it to import native QuPath cells from the three label masks over all Z/T planes. Connect OBJECTS to Measure Objects or another object input. IMAGES still forwards every selected field. The run writes cell-import.json with counts and fields missing labels.
 
 ImageXpress Pico sources accept the experiment folder, experiment.db or a companion images-N.db path, with all referenced files kept together. The adapter opens selected fields directly. Pico sources can provide IMAGES without segmentation labels.
+\nUse HCS_PLATE_QUALITY for sampled raw image QC and a plate overview report. Connect IMAGES to inspect raw data. Connect OBJECTS to include coverage for object QC on those fields. This step forwards images and writes plate-quality.html with CSV tables. Use Results to inspect plots and text.\n

@@ -1,3 +1,8 @@
+import javafx.scene.input.MouseEvent
+import javafx.scene.input.MouseButton
+import javafx.scene.input.ScrollEvent
+import javafx.scene.input.PickResult
+import javafx.event.Event
 import com.google.gson.Gson
 import javafx.application.Platform
 import javafx.scene.control.*
@@ -54,8 +59,12 @@ try {
                 [id:'check',kind:'IMAGE_CHECK',x:340,y:80,
                  settings:[calibration:true,channels:['dapi'],saturation:false,maxPercent:100,onFailure:'STOP']],
                 [id:'measure',kind:'MEASURE_OBJECTS',x:340,y:320,
-                 settings:[objectType:'CELLS',shapeFeatures:['AREA'],intensityStatistics:[]]]],
-        links: [[source:'plate',target:'check',port:'IMAGES'], [source:'plate',target:'measure',port:'OBJECTS']]
+                 settings:[objectType:'CELLS',shapeFeatures:['AREA'],intensityStatistics:[]]],
+                [id:'qcraw',kind:'HCS_PLATE_QUALITY',x:670,y:80,settings:[:]],
+                [id:'qcobjects',kind:'HCS_PLATE_QUALITY',x:670,y:320,settings:[:]]],
+        links: [[source:'plate',target:'check',port:'IMAGES'], [source:'plate',target:'measure',port:'OBJECTS'],
+                [source:'plate',target:'qcraw',port:'IMAGES'], [source:'plate',target:'qcobjects',port:'IMAGES'],
+                [source:'plate',target:'qcobjects',port:'OBJECTS']]
     ]))
     def plates = onFx {
         gui.setProject(project)
@@ -87,19 +96,19 @@ try {
         assert zarr.lookup('.text').text == 'Open OME-Zarr'
         assert pico.lookup('.text').text == 'Open PICO experiment.db'
         def extension = gui.getMenu('Extensions>CI HCS', false)
-        assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db']
+        assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db', 'HCS Plate Quality…']
         javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(plates.snapshot(null, null), null),
                 'png', root.resolve('hcs-open-layout.png').toFile())
     }
     def openOverview = { String expected, int wells ->
-        onFx { control(plates, '.button', 'Plate map…').fire() }
+        onFx { control(plates, '.button', 'Plate overview').fire() }
         def map = dialog('HCS Plate map')
         onFx {
             map.scene.root.applyCss()
             def tabs = map.scene.lookup('.tab-pane')
             def tab = tabs.tabs.find { it.id == 'ci-hcs-overview-tab' }
             assert tab
-            tabs.selectionModel.select(tab)
+            assert tabs.selectionModel.selectedItem == tab
             assert map.scene.lookup('#ci-hcs-overview-mode').value.toString() == expected
         }
         waitFor("plate overview has $wells wells") {
@@ -140,12 +149,45 @@ try {
                 geometry.fits && geometry.scale < initial.scale ? geometry : null
             }
         }
-        onFx { 3.times { map.scene.lookup('#ci-hcs-overview-zoom-in').fire() } }
+        def anchor = onFx {
+            def grid = map.scene.lookup('#ci-hcs-overview-grid')
+            def scroll = map.scene.lookup('#ci-hcs-overview-scroll')
+            def view = scroll.lookup('.viewport')
+            def point = view.localToScene(view.width * 0.54, view.height * 0.44)
+            def local = grid.sceneToLocal(point)
+            def event = new ScrollEvent(ScrollEvent.SCROLL, point.x, point.y, point.x, point.y,
+                    false, true, false, false, false, false, 0d, 40d, 0d, 40d,
+                    ScrollEvent.HorizontalTextScrollUnits.NONE, 0d, ScrollEvent.VerticalTextScrollUnits.NONE,
+                    0d, 0, new PickResult(view, point.x, point.y))
+            Event.fireEvent(view, event)
+            [local: local, scene: point]
+        }
+        onFx {
+            def grid = map.scene.lookup('#ci-hcs-overview-grid')
+            assert overviewGeometry(map).scale > shrunk.scale * 1.2
+            assert grid.localToScene(anchor.local).distance(anchor.scene) < 6
+        }
+        onFx { 2.times { map.scene.lookup('#ci-hcs-overview-zoom-in').fire() } }
         waitFor('zoom shows a larger plate') {
             onFx {
                 def geometry = overviewGeometry(map)
                 geometry.scale > shrunk.scale * 1.9 && !geometry.fits
             }
+        }
+        onFx {
+            def scroll = map.scene.lookup('#ci-hcs-overview-scroll')
+            def view = scroll.lookup('.viewport')
+            def p = view.localToScene(view.width * 0.52, view.height * 0.55)
+            def oldV = scroll.vvalue
+            def mouse = { type, x, y, down ->
+                Event.fireEvent(view, new MouseEvent(type, x, y, x, y, MouseButton.PRIMARY, 1,
+                        false, false, false, false, down, false, false, false, false, false,
+                        new PickResult(view, x, y)))
+            }
+            mouse(MouseEvent.MOUSE_PRESSED, p.x, p.y, true)
+            mouse(MouseEvent.MOUSE_DRAGGED, p.x, p.y - 35, true)
+            mouse(MouseEvent.MOUSE_RELEASED, p.x, p.y - 35, false)
+            assert scroll.vvalue > oldV
         }
         onFx {
             map.scene.lookup('#ci-hcs-overview-zoom-out').fire()
@@ -480,6 +522,47 @@ try {
     assert report('cell-import.json', 3)
     assert report('image-check.json', 3)
     assert report('measurements.json', 2)
+    def qcCsv = { step ->
+        Files.walk(workflows).withCloseable { paths ->
+            def csv = paths.filter { it.fileName.toString() == 'fields.csv' && it.parent.fileName.toString() == step }
+                    .findFirst().orElseThrow()
+            Files.readAllLines(csv)
+        }
+    }
+    assert !qcCsv('qcraw').first().contains('"Cells"')
+    assert qcCsv('qcraw').size() == 4
+    def objectRows = qcCsv('qcobjects')
+    assert objectRows.first().contains('"Cells"')
+    assert objectRows.drop(1).count { it.contains('"true"') } == 2
+    assert objectRows.drop(1).count { it.contains('"false"') } == 1
+    waitFor('plate quality result button') {
+        onFx { graph.engine.executeScript("!document.querySelector('[data-node=qcobjects] .results').disabled") }
+    }
+    def checkQcReport = {
+        def window = dialog('HCS Plate Quality results')
+        waitFor('quality report plots and text') {
+            onFx {
+                def web = window.scene.lookup('.web-view')
+                web && web.engine.executeScript(
+                        "document.querySelectorAll('#map td').length > 0 && document.querySelectorAll('.plot svg').length == 2 && document.getElementById('coverage').textContent.includes('fields')")
+            }
+        }
+        onFx { window.close() }
+    }
+    command(['results','qcobjects'])
+    checkQcReport()
+    onFx { gui.getMenu('Extensions>CI HCS', false).items.find { it.text == 'HCS Plate Quality…' }.fire() }
+    def qc = dialog('HCS Plate Quality')
+    onFx { control(qc.scene.root, '.button', 'Run plate QC').fire() }
+    def qcResults = waitFor('standalone quality results button') {
+        onFx {
+            def button = control(qc.scene.root, '.button', 'Results')
+            button != null && !button.disabled ? button : null
+        }
+    }
+    onFx { qcResults.fire() }
+    checkQcReport()
+    onFx { qc.close() }
     if (System.getenv('CI_HCS_PICO')) {
         def pico = Path.of(System.getenv('CI_HCS_PICO'))
         onFx {

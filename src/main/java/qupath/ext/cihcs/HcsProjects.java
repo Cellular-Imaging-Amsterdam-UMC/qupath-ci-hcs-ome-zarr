@@ -91,7 +91,7 @@ final class HcsProjects {
         return project == null ? null : fields(project, plate).get(field.path());
     }
 
-    private static HashMap<String, ProjectImageEntry<BufferedImage>> fields(Project<BufferedImage> project, HcsPlate plate) {
+    static HashMap<String, ProjectImageEntry<BufferedImage>> fields(Project<BufferedImage> project, HcsPlate plate) {
         var existing = new HashMap<String, ProjectImageEntry<BufferedImage>>();
         var plateUri = plate.root().toUri();
         for (var entry : project.getImageList()) {

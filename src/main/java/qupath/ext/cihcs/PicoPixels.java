@@ -31,13 +31,14 @@ final class PicoPixels implements HcsPixels {
     private final Map<Path, FileChannel> stores = new ConcurrentHashMap<>();
     private final int byteCount;
     private final int depth;
+    private final int significantBits;
     private boolean closed;
 
     PicoPixels(PicoPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         var acquisition = plate.acquisition();
         fieldId = Integer.parseInt(field.id());
-        int bytes = 0, planes = 0;
+        int bytes = 0, planes = 0, storedBits = 0;
         var levels = new TreeSet<Integer>();
         try (var connection = PicoPlate.connect(plate.index())) {
             var columns = new java.util.HashSet<String>();
@@ -69,6 +70,7 @@ final class PicoPixels implements HcsPixels {
                             long length = Math.multiplyExact(Math.multiplyExact((long) w * h, tileDepth), sampleBytes);
                             if (offset < 0 || offset > storeSize || length > storeSize - offset) continue;
                             bytes = sampleBytes;
+                            storedBits = Math.max(storedBits, bits);
                             planes = Math.max(planes, Math.addExact(tileZ, tileDepth));
                             levels.add(level);
                             tiles.computeIfAbsent(new Plane(t, c, level), ignored -> new ArrayList<>())
@@ -87,10 +89,12 @@ final class PicoPixels implements HcsPixels {
             return new Resolution(Math.ceilDiv(acquisition.height(), factor), Math.ceilDiv(acquisition.width(), factor), factor);
         }).toList();
         byteCount = bytes;
+        significantBits = storedBits;
         depth = planes;
     }
 
     @Override public List<Resolution> resolutions() { return resolutions; }
+    int significantBits() { return significantBits; }
     @Override public PixelType pixelType() { return byteCount == 1 ? PixelType.UINT8 : PixelType.UINT16; }
     @Override public int size(String axis) {
         return switch (axis) {

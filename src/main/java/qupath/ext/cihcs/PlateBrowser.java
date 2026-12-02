@@ -46,6 +46,7 @@ final class PlateBrowser extends VBox {
     private final FlowPane labelOptions = new FlowPane(7, 5);
     private final Button closePlateButton = HcsUi.button("Close plate", "close");
     private final Button mapButton = HcsUi.button("Plate map…", "plate");
+    private final Button overviewButton = HcsUi.button("Plate overview", "plate");
     private final Button typeButton = HcsUi.button("Image type…", "plate");
     private final Button calibrationButton = HcsUi.button("Calibration…", "plate");
     private final Button addToProject = HcsUi.button("Add to project", "save");
@@ -68,7 +69,9 @@ final class PlateBrowser extends VBox {
 
         var openPlateButtons = HcsUi.plateChooser(gui.getStage(), this::selectedPlate, this::openPlate);
         mapButton.setDisable(true);
-        mapButton.setOnAction(event -> showMap());
+        mapButton.setOnAction(event -> showMap(false));
+        overviewButton.setDisable(true);
+        overviewButton.setOnAction(event -> showMap(true));
         typeButton.setDisable(true);
         typeButton.setOnAction(event -> {
             var plate = activePlate;
@@ -78,7 +81,7 @@ final class PlateBrowser extends VBox {
         calibrationButton.setOnAction(event -> chooseCalibration());
         closePlateButton.setDisable(true);
         closePlateButton.setOnAction(event -> closePlate());
-        var plateActions = new FlowPane(7, 5, mapButton, closePlateButton, typeButton, calibrationButton);
+        var plateActions = new FlowPane(7, 5, mapButton, overviewButton, closePlateButton, typeButton, calibrationButton);
         var actions = new VBox(5, openPlateButtons, plateActions);
 
         tree.setShowRoot(false);
@@ -248,6 +251,7 @@ final class PlateBrowser extends VBox {
         activePlate = node == null ? null : node.plate();
         closePlateButton.setDisable(activePlate == null);
         mapButton.setDisable(activePlate == null);
+        overviewButton.setDisable(activePlate == null);
         typeButton.setDisable(activePlate == null);
         calibrationButton.setDisable(activePlate == null);
         if (activePlate != null) updatePlateType(activePlate);
@@ -509,7 +513,7 @@ final class PlateBrowser extends VBox {
         addLabels.setTooltip(new Tooltip(added ? "Import segmentation labels as QuPath objects." : "Add the image to the project first."));
     }
 
-    private void showMap() {
+    private void showMap(boolean openOverview) {
         var plate = activePlate;
         if (plate == null) return;
         var dialog = HcsUi.<Void>dialog(gui.getStage(), "HCS Plate map");
@@ -553,6 +557,7 @@ final class PlateBrowser extends VBox {
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         overviewTab.selectedProperty().addListener((obs, previous, selected) -> overview.setShowing(selected));
         dialog.setOnHidden(event -> overview.setShowing(false));
+        if (openOverview) tabs.getSelectionModel().select(overviewTab);
         var body = new VBox(6, HcsUi.heading(plate.name()), tabs);
         VBox.setVgrow(tabs, Priority.ALWAYS);
         dialog.getDialogPane().setContent(body);
@@ -572,6 +577,17 @@ final class PlateBrowser extends VBox {
             tree.scrollTo(tree.getRow(item));
             return;
         }
+    }
+
+    void showQuality() {
+        var plate = activePlate;
+        if (plate == null && displayViewer().getImageData() != null
+                && displayViewer().getImageData().getServer() instanceof HcsImageServer hcs) plate = hcs.plate();
+        if (plate == null) {
+            HcsUi.error(gui.getStage(), new IllegalStateException("Open and select an HCS plate to check its quality."));
+            return;
+        }
+        HcsQualityDialog.show(gui, plate);
     }
 
     private void updateLabelControls(ImageData<BufferedImage> image) {
