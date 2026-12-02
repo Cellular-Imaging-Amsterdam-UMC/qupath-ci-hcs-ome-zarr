@@ -17,6 +17,7 @@ import java.util.concurrent.*
 def root = Path.of(System.getenv('CI_HCS_TEST'))
 def small = Path.of(System.getenv('CI_HCS_SMALL'))
 def labeled = Path.of(System.getenv('CI_HCS_LABELED'))
+def fixture = Path.of(System.getenv('CI_HCS_FIXTURE'))
 PathPrefs.userPathProperty().set(root.resolve('profile').toString())
 PathPrefs.imageTypeSettingProperty().set(PathPrefs.ImageTypeSetting.PROMPT)
 
@@ -51,8 +52,10 @@ try {
         version: 1,
         steps: [[id:'plate',kind:'HCS_PLATE',x:20,y:80,settings:[:]],
                 [id:'check',kind:'IMAGE_CHECK',x:340,y:80,
-                 settings:[calibration:true,channels:['dapi'],saturation:false,maxPercent:100,onFailure:'STOP']]],
-        links: [[source:'plate',target:'check',port:'IMAGES']]
+                 settings:[calibration:true,channels:['dapi'],saturation:false,maxPercent:100,onFailure:'STOP']],
+                [id:'measure',kind:'MEASURE_OBJECTS',x:340,y:320,
+                 settings:[objectType:'CELLS',shapeFeatures:['AREA'],intensityStatistics:[]]]],
+        links: [[source:'plate',target:'check',port:'IMAGES'], [source:'plate',target:'measure',port:'OBJECTS']]
     ]))
     def plates = onFx {
         gui.setProject(project)
@@ -102,23 +105,31 @@ try {
         }
         thumb.fire()
     }
-    def detachedViewerField = plates.class.getDeclaredField('previewViewer')
-    detachedViewerField.accessible = true
-    def detachedViewer = onFx { detachedViewerField.get(plates) }
-    def previewWindow = onFx { detachedViewer.view.scene.window }
+    def previewField = plates.class.getDeclaredField('inlinePreview')
+    previewField.accessible = true
+    def previewViewer = {
+        def holder = previewField.get(plates)
+        if (holder == null) return null
+        def method = holder.class.getDeclaredMethod('viewer')
+        method.accessible = true
+        method.invoke(holder)
+    }
+    def detachedViewer = onFx { previewViewer() }
     def preview = onFx {
         assert project.imageList.empty && gui.imageData == null
+        assert detachedViewer.view.scene.window.is(gui.stage)
+        assert gui.stage.scene.lookup('#ci-hcs-inline-preview') != null
         assert detachedViewer.imageData.imageType == ImageType.OTHER
-        def button = control(previewWindow.scene.root, '.button', 'Add to project')
-        def imports = control(previewWindow.scene.root, '.menu-button', 'Import objects')
+        def button = control(plates, '.button', 'Add to project')
+        def imports = control(plates, '.menu-button', 'Import objects')
         assert button && !button.disabled && imports.disabled
         detachedViewer.imageData
     }
     def layer = onFx {
-        def show = control(previewWindow.scene.root, '.check-box', 'Show labels')
+        def show = control(plates, '.check-box', 'Show labels')
         assert show && !show.disabled
         show.fire()
-        def cells = control(previewWindow.scene.root, '.check-box', 'cells')
+        def cells = control(plates, '.check-box', 'cells')
         assert cells && !cells.disabled
         cells.fire()
         def overlay = detachedViewer.customOverlayLayers.find { it.class.name.contains('HcsLabels') }
@@ -138,10 +149,10 @@ try {
         }
     }
     onFx {
-        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(previewWindow.scene.snapshot(null), null),
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(gui.stage.scene.snapshot(null), null),
                 'png', root.resolve('field-preview.png').toFile())
-        control(previewWindow.scene.root, '.button', 'Add to project').fire()
-        assert project.imageList.size() == 1 && !previewWindow.showing
+        control(plates, '.button', 'Add to project').fire()
+        assert project.imageList.size() == 1 && gui.stage.scene.lookup('#ci-hcs-inline-preview') == null
         assert gui.imageData.is(preview) && project.getEntry(preview) != null
         def imports = control(plates, '.menu-button', 'Import objects')
         assert !imports.disabled
@@ -156,12 +167,15 @@ try {
     onFx {
         project.getEntry(preview).saveImageData(preview)
         control(plates, '.ci-hcs-thumb', 'Field 1').fire()
-        def secondViewer = detachedViewerField.get(plates)
+        def secondViewer = previewViewer()
         assert secondViewer.imageData.imageType == ImageType.OTHER
         assert project.imageList.size() == 1 && project.getEntry(secondViewer.imageData) == null
-        assert control(secondViewer.view.scene.root, '.menu-button', 'Import objects').disabled
+        assert control(plates, '.menu-button', 'Import objects').disabled
+        assert gui.imageData.is(preview)
+        control(plates, '.button', 'Close preview').fire()
+        assert previewViewer() == null && gui.imageData.is(preview)
         control(plates, '.ci-hcs-thumb', 'Field 0').fire()
-        assert detachedViewerField.get(plates) == null
+        assert previewViewer() == null
         assert gui.imageData.imageType == ImageType.OTHER
         assert project.getEntry(gui.imageData) != null
         assert gui.imageData.hierarchy.detectionObjects.size() == 552
@@ -169,7 +183,7 @@ try {
     onFx {
         gui.imageData.setChanged(false)
         gui.viewer.setImageData(null)
-        addPlate.invoke(plates, readPlate.invoke(null, small), true)
+        addPlate.invoke(plates, readPlate.invoke(null, fixture), true)
         gui.getMenu('Extensions>CI Workflow', false).items.first().fire()
     }
     def workflow = dialog('CI Workflow')
@@ -206,7 +220,11 @@ try {
         def second = pane.lookupAll('.toggle-button').find { it.accessibleText == 'B01' } as ToggleButton
         assert well && second
         well.fire()
-        assert well.selected && !second.selected
+        second.fire()
+        assert well.selected && second.selected
+        def auto = control(pane, '.check-box', 'Import QuPath cells')
+        assert auto && !auto.selected
+        auto.fire()
         control(pane, '.radio-button', 'Assign content').fire()
         control(pane, '.button', 'Apply to selected wells').fire()
         assert well.text == 'CTL'
@@ -221,7 +239,7 @@ try {
         save.fire()
     }
     waitFor('configured plate step') {
-        onFx { graph.engine.executeScript("document.querySelector('[data-node=\"plate\"] .state').textContent.includes('1 well')") }
+        onFx { graph.engine.executeScript("document.querySelector('[data-node=\"plate\"] .state').textContent.includes('2 wells')") }
     }
     command(['configure','check'])
     def check = dialog('Image Quality Check')
@@ -238,18 +256,23 @@ try {
         onFx { workflow.scene.lookup('#workflow-status').text.startsWith('Finished') }
     }
     onFx {
-        assert project.imageList.size() == 10
-        assert project.imageList.count { it.metadata['HCS well'] == 'A01' && it.metadata['HCS well content'] == 'CTL' } == 9
-        assert project.imageList.every { it.metadata['HCS well'] != 'B01' }
+        assert project.imageList.size() == 4
+        def fixtureImages = project.imageList.findAll { it.metadata['HCS plate'] == 'Workflow fixture' }
+        assert fixtureImages.size() == 3
+        assert fixtureImages.every { it.metadata['HCS well content'] == 'CTL' && it.metadata['HCS well'] != 'B02' }
+        assert fixtureImages.count { it.readHierarchy().detectionObjects.size() == 8 } == 2
+        assert fixtureImages.count { it.readHierarchy().detectionObjects.empty } == 1
     }
-    assert Files.walk(workflows).withCloseable { paths ->
-        paths.anyMatch { it.fileName.toString() == 'plate-wells.csv' }
-    }
-    assert Files.walk(workflows).withCloseable { paths ->
-        paths.filter { it.fileName.toString() == 'image-check.json' }.anyMatch {
-            gson.fromJson(Files.readString(it), List).size() == 9
+    def report = { filename, count ->
+        Files.walk(workflows).withCloseable { paths ->
+            paths.filter { it.fileName.toString() == filename }.anyMatch {
+                gson.fromJson(Files.readString(it), List).size() == count
+            }
         }
     }
+    assert report('cell-import.json', 3)
+    assert report('image-check.json', 3)
+    assert report('measurements.json', 2)
     println 'HCS_DESKTOP_WORKFLOW_OK'
 } finally {
     Platform.exit()

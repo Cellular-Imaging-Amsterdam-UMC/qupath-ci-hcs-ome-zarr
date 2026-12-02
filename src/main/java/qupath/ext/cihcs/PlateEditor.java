@@ -22,6 +22,7 @@ final class PlateEditor {
     private final Label source = new Label("Choose a local OME-Zarr HCS plate to edit its wells.");
     private final Label status = new Label();
     private final TextField content = new TextField("CTL");
+    private final CheckBox importCells = new CheckBox("Import QuPath cells");
     private final ComboBox<qupath.lib.images.ImageData.ImageType> imageType = new ComboBox<>();
     private final ToggleGroup mode = new ToggleGroup();
     private final RadioButton selectMode = new RadioButton("Select wells");
@@ -81,6 +82,11 @@ final class PlateEditor {
             refresh();
         }));
         var tools = new FlowPane(12, 6, selectMode, contentsMode, content, apply);
+        importCells.setTooltip(new Tooltip("Import the cell, nucleus and cytoplasm masks for all selected fields."
+                + " Fields missing a mask are recorded in the run report."));
+        importCells.selectedProperty().addListener((obs, previous, selected) -> {
+            if (selection != null) selection.importCells = selected;
+        });
 
         grid.setHgap(4);
         grid.setVgap(4);
@@ -92,7 +98,7 @@ final class PlateEditor {
         var hint = new Label("E = empty · CTL = control · C1, C2, … = compounds. Only wells marked for selection are forwarded.");
         hint.setWrapText(true);
         status.setWrapText(true);
-        body = new VBox(10, HcsUi.heading("HCS Plate"), sourceRow, templates, tools, tabs, hint, status);
+        body = new VBox(10, HcsUi.heading("HCS Plate"), sourceRow, templates, tools, tabs, importCells, hint, status);
         VBox.setVgrow(tabs, Priority.ALWAYS);
         pane.setContent(body);
         if (settings.has("platePath")) perform(() -> install(HcsSelection.fromSettings(settings)));
@@ -159,6 +165,7 @@ final class PlateEditor {
         imageType.getItems().setAll(options);
         imageType.setValue(selectedType);
         next.imageType = selectedType;
+        importCells.setSelected(next.importCells);
         source.setText(next.plate.name() + " · " + next.plate.root().getFileName());
         source.setTooltip(new Tooltip(next.plate.root().toString()));
         wells.clear();
@@ -207,6 +214,7 @@ final class PlateEditor {
     private void refresh() {
         templateButtons.forEach(button -> button.setDisable(selection == null));
         imageType.setDisable(selection == null);
+        importCells.setDisable(selection == null);
         dialog.getDialogPane().lookupButton(HcsUi.SAVE_STEP)
                 .setDisable(selection == null || selection.selectedCount() == 0);
         if (selection == null) return;
@@ -237,7 +245,11 @@ final class PlateEditor {
         chooser.setTitle("Choose an OME-Zarr HCS plate");
         if (selection != null) chooser.setInitialDirectory(selection.plate.root().getParent().toFile());
         var path = chooser.showDialog(window());
-        if (path != null && confirmReplace()) perform(() -> install(new HcsSelection(HcsPlate.open(path.toPath()))));
+        if (path != null && confirmReplace()) perform(() -> {
+            var next = new HcsSelection(HcsPlate.open(path.toPath()));
+            if (selection != null) next.importCells = selection.importCells;
+            install(next);
+        });
     }
 
     private boolean confirmReplace() {
@@ -252,6 +264,7 @@ final class PlateEditor {
         if (confirmReplace()) {
             var blank = new HcsSelection(selection.plate);
             blank.imageType = selection.imageType;
+            blank.importCells = selection.importCells;
             install(blank);
         }
     }
@@ -261,6 +274,7 @@ final class PlateEditor {
         if (file == null) return;
         var imported = HcsSelection.readCsv(file.toPath(), selection.plate);
         imported.imageType = selection.imageType;
+        imported.importCells = selection.importCells;
         if (confirmReplace()) install(imported);
     }
 

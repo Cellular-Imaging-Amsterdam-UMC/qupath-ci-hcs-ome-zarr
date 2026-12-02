@@ -17,10 +17,14 @@ $small = (Resolve-Path -LiteralPath $SmallPlate).Path
 $labeled = (Resolve-Path -LiteralPath $LabeledPlate).Path
 $tag = [guid]::NewGuid().ToString('N').Substring(0,8)
 $work = (New-Item -ItemType Directory -Force (Join-Path $repo "build/hcs-smoke-$tag")).FullName
+$fixture = Join-Path $work 'fixture.ome.zarr'
+$python = Join-Path $root 'PythonEnvs/qupathenv/python.exe'
+& $python (Join-Path $PSScriptRoot 'fixture.py') $fixture
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $classpath = "$app\*;$($jar.FullName)"
 & (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsSmoke.java')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-headless-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work
+& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-headless-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work $fixture
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($WorkflowJar) {
@@ -29,6 +33,7 @@ if ($WorkflowJar) {
     $env:CI_HCS_TEST = $work
     $env:CI_HCS_SMALL = $small
     $env:CI_HCS_LABELED = $labeled
+    $env:CI_HCS_FIXTURE = $fixture
     $env:QUPATH_BASE = $root
     $log = Join-Path $work 'desktop.log'
     Write-Host $log

@@ -4,12 +4,10 @@ import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
-import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 import javafx.stage.DirectoryChooser;
-import javafx.stage.Stage;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.commands.Commands;
 import qupath.lib.gui.viewer.QuPathViewer;
@@ -56,10 +54,9 @@ final class PlateBrowser extends VBox {
     private final CheckBox showLabels = new CheckBox("Show labels");
     private final MenuButton addLabels = new MenuButton("Import objects", HcsUi.icon("images", 18));
     private final VBox imageControls;
-    private Stage previewStage;
-    private QuPathViewer previewViewer;
-    private VBox previewFooter;
+    private HcsInlinePreview inlinePreview;
     private final Label previewCalibration = new Label();
+    private final Button closePreviewButton = HcsUi.button("Close preview", "close");
     private Task<?> thumbTask;
     private TreeItem<Node> activeWell;
     private HcsPlate activePlate;
@@ -114,15 +111,20 @@ final class PlateBrowser extends VBox {
                 overlays.values().forEach(overlay -> overlay.opacity((float) (value.doubleValue() / 100))));
         showLabels.setOnAction(event -> updateLabelControls(displayViewer().getImageData()));
         addToProject.setOnAction(event -> addCurrentToProject());
-        imageControls = new VBox(5, new FlowPane(7, 5, showLabels, new Label("Opacity"), opacity),
-                new FlowPane(7, 5, addToProject, addLabels), labelOptions);
-        gui.imageDataProperty().addListener((obs, old, image) -> {
-            if (previewViewer == null) updateLabelControls(image);
-        });
-        gui.viewerProperty().addListener((obs, old, viewer) -> {
-            if (previewViewer == null) updateLabelControls(gui.getImageData());
+        closePreviewButton.setOnAction(event -> closePreview());
+        previewCalibration.visibleProperty().bind(closePreviewButton.visibleProperty());
+        previewCalibration.managedProperty().bind(previewCalibration.visibleProperty());
+        closePreviewButton.managedProperty().bind(closePreviewButton.visibleProperty());
+        closePreviewButton.setVisible(false);
+        imageControls = new VBox(5, previewCalibration, new FlowPane(7, 5, showLabels, new Label("Opacity"), opacity),
+                new FlowPane(7, 5, addToProject, addLabels, closePreviewButton), labelOptions);
+        gui.imageDataProperty().addListener((obs, old, image) -> nativeViewerChanged());
+        gui.viewerProperty().addListener((obs, old, viewer) -> nativeViewerChanged());
+        gui.showAnalysisPaneProperty().addListener((obs, previous, shown) -> {
+            if (!shown) closePreview();
         });
         gui.projectProperty().addListener((obs, old, project) -> {
+            closePreview();
             findProjectPlates();
             updateRegistration(displayViewer().getImageData());
         });
@@ -353,75 +355,71 @@ final class PlateBrowser extends VBox {
         } catch (Exception error) { report(error); }
     }
 
-    private QuPathViewer displayViewer() { return previewViewer == null ? gui.getViewer() : previewViewer; }
+    private QuPathViewer displayViewer() { return inlinePreview == null ? gui.getViewer() : inlinePreview.viewer(); }
+
+    private void nativeViewerChanged() {
+        if (inlinePreview != null) closePreview();
+        else updateLabelControls(gui.getImageData());
+    }
 
     private void preview(HcsPlate plate, HcsPlate.Field field) throws Exception {
-        var current = previewViewer == null ? null : previewViewer.getImageData();
+        var current = inlinePreview == null ? null : inlinePreview.viewer().getImageData();
         if (current != null && current.getServer() instanceof HcsImageServer active
                 && active.plate().root().equals(plate.root()) && active.field().path().equals(field.path())) {
-            previewStage.toFront();
+            inlinePreview.top();
             return;
         }
-
-        // QuPath's Project browser imports every image shown in its main viewer. Use an unattached
-        // native viewer for the preview so the project is updated only by the explicit button.
         var server = new HcsImageServer(plate, field);
         var data = server.createImageData(HcsImageTypes.preferred(plate.root()));
         try {
-            if (previewStage == null) createPreview();
-            previewStage.setTitle("HCS preview · " + field.label(plate));
-            if (!previewStage.isShowing()) previewStage.show();
-            previewViewer.setImageData(data);
-            server.hcsMetadata().applyDisplay(previewViewer);
+            if (inlinePreview == null) {
+                var main = mainViewer();
+                if (main == null) throw new IOException("Open a viewer in the main QuPath window to preview an HCS field.");
+                inlinePreview = new HcsInlinePreview(gui, main, this::closePreview);
+            }
+            var preview = inlinePreview.viewer();
+            preview.setImageData(data);
+            server.hcsMetadata().applyDisplay(preview);
             data.setChanged(false);
+            closePreviewButton.setVisible(true);
             updateLabelControls(data);
             updatePreviewCalibration(data);
-            previewStage.toFront();
+            inlinePreview.top();
             status.setText(field.label(plate));
         } catch (Exception error) {
-            if (previewViewer == null || previewViewer.getImageData() != data) server.close();
+            if (inlinePreview == null || inlinePreview.viewer().getImageData() != data) server.close();
+            closePreview();
             throw error;
         } finally {
-            if (current != null && previewViewer != null && previewViewer.getImageData() != current)
+            if (current != null && (inlinePreview == null || inlinePreview.viewer().getImageData() != current))
                 current.getServer().close();
         }
     }
 
-    private void createPreview() {
-        var detached = new QuPathViewer(gui.getImageRegionStore(), gui.getOverlayOptions());
-        var window = new Stage();
-        window.initOwner(gui.getStage());
-        previewViewer = detached;
-        previewStage = window;
-        var previewStatus = new Label();
-        previewStatus.textProperty().bind(status.textProperty());
-        previewStatus.setWrapText(true);
-        getChildren().remove(imageControls);
-        previewFooter = new VBox(7, previewCalibration, imageControls, previewStatus);
-        previewFooter.setPadding(new Insets(9));
-        var pane = new BorderPane(detached.getView(), null, null, previewFooter, null);
-        HcsUi.style(pane);
-        window.setScene(new Scene(pane, 960, 730));
-        window.setMinWidth(450);
-        window.setMinHeight(330);
-        window.setOnHidden(event -> {
-            var image = detached.getImageData();
-            previewFooter.getChildren().removeAll(imageControls, previewCalibration);
-            getChildren().add(getChildren().indexOf(status), imageControls);
-            previewStage = null;
-            previewViewer = null;
-            previewFooter = null;
-            updateLabelControls(gui.getImageData());
-            detached.closeViewer();
-            if (image != null && gui.getAllViewers().stream().noneMatch(viewer -> viewer.getImageData() == image)) {
-                try { image.getServer().close(); }
-                catch (Exception error) { report(error); }
-            }
-        });
+    private QuPathViewer mainViewer() {
+        var current = gui.getViewer();
+        if (inMainWindow(current)) return current;
+        return gui.getAllViewers().stream().filter(this::inMainWindow).findFirst().orElse(null);
     }
 
-    private void closePreview() {
-        if (previewStage != null) previewStage.hide();
+    private boolean inMainWindow(QuPathViewer viewer) {
+        return viewer != null && viewer.getView().getScene() != null
+                && viewer.getView().getScene().getWindow() == gui.getStage();
+    }
+
+    void closePreview() {
+        var preview = inlinePreview;
+        if (preview == null) return;
+        var image = preview.viewer().getImageData();
+        inlinePreview = null;
+        closePreviewButton.setVisible(false);
+        previewCalibration.setText("");
+        updateLabelControls(gui.getImageData());
+        preview.close();
+        if (image != null && gui.getAllViewers().stream().noneMatch(viewer -> viewer.getImageData() == image)) {
+            try { image.getServer().close(); }
+            catch (Exception error) { report(error); }
+        }
     }
 
     private void updatePreviewCalibration(ImageData<BufferedImage> image) {
@@ -455,13 +453,17 @@ final class PlateBrowser extends VBox {
                 openField(server.plate(), server.field());
                 return;
             }
-            var main = gui.getViewer();
+            var main = mainViewer();
+            if (main == null) throw new IOException("Open a viewer in the main QuPath window.");
             if (viewer != main && !mayReplace(main.getImageData())) return;
+            var z = viewer.getZPosition();
+            var t = viewer.getTPosition();
             HcsProjects.addPreview(gui, project, server, image);
             if (viewer != main) {
                 main.setImageData(image);
-                main.setZPosition(viewer.getZPosition());
-                main.setTPosition(viewer.getTPosition());
+                gui.getViewerManager().setActiveViewer(main);
+                main.setZPosition(z);
+                main.setTPosition(t);
                 closePreview();
             } else updateRegistration(image);
             status.setText("Added " + server.field().label(server.plate()) + " to the project.");

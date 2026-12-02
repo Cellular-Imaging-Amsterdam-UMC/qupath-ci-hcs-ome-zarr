@@ -155,6 +155,11 @@ final class HcsLabels {
         return result;
     }
 
+    static int combinedCellCount(ImageData<?> data) {
+        return (int) data.getHierarchy().getDetectionObjects().stream().filter(object ->
+                COMBINED_CELLS.equals(object.getMetadata().get(LABEL_SET))).count();
+    }
+
     static boolean alreadyImported(ImageData<?> data, String label, int z, int t) {
         return data.getHierarchy().getDetectionObjects().stream().anyMatch(object ->
                 label.equals(object.getMetadata().get(LABEL_SET)) && object.getROI().getZ() == z && object.getROI().getT() == t);

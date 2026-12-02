@@ -15,3 +15,9 @@
 
 .ci-hcs-dense .ci-hcs-well { -fx-min-width: 35px; -fx-min-height: 22px; -fx-padding: 2 4; }
 .ci-hcs-dense .ci-hcs-axis { -fx-padding: 2 4; }
+
+.ci-hcs-preview-badge {
+    -fx-background-color: #223331; -fx-text-fill: #d3f6e8;
+    -fx-background-radius: 6; -fx-padding: 5 10; -fx-font-weight: bold;
+}
+#ci-hcs-inline-preview { -fx-background-color: black; }

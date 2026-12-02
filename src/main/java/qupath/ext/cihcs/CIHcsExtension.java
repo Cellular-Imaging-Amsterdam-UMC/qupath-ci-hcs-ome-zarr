@@ -30,6 +30,9 @@ public final class CIHcsExtension implements QuPathExtension {
         for (int i = 0; i < tabs.getTabs().size(); i++)
             if ("Project".equals(tabs.getTabs().get(i).getText())) { project = i; break; }
         tabs.getTabs().add(Math.min(project + 1, tabs.getTabs().size()), tab);
+        tab.selectedProperty().addListener((obs, old, selected) -> {
+            if (!selected) browser.closePreview();
+        });
         var menu = gui.getMenu("Extensions>" + NAME, true);
         menu.setGraphic(HcsUi.icon("plate", 18));
         var open = new MenuItem("Open HCS plate…", HcsUi.icon("open", 18));

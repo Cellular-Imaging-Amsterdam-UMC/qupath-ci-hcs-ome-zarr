@@ -1,5 +1,6 @@
 package qupath.ext.cihcs;
 
+import com.google.gson.JsonParser;
 import qupath.lib.images.ImageData.ImageType;
 import qupath.lib.objects.PathCellObject;
 import qupath.lib.images.servers.ImageServers;
@@ -110,7 +111,40 @@ public final class HcsSmoke {
         try (var image = ImageServers.buildServer(HcsServerBuilder.previewUri(small, first))) {
             check(image.getWidth() == 2008, "field preview URI");
         }
+        batchCells(work, HcsPlate.open(Path.of(args[3])));
         System.out.println("HCS_READER_CSV_PROJECT_OK");
+    }
+
+    private static void batchCells(Path work, HcsPlate plate) throws Exception {
+        var selection = new HcsSelection(plate);
+        check(!HcsSelection.fromSettings(selection.settings()).importCells, "default import off");
+        selection.put("A01", new HcsSelection.Cell(true, "CTL"));
+        selection.put("B01", new HcsSelection.Cell(true, "C1"));
+        selection.put("B02", new HcsSelection.Cell(false, "C2"));
+        selection.importCells = true;
+        check(HcsSelection.fromSettings(selection.settings()).importCells, "saved checkbox on");
+        var project = Projects.createProject(Files.createTempDirectory(work, "batch-cells-").toFile(), BufferedImage.class);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var output = Files.createTempDirectory(work, "batch-cell-report-");
+            var result = WorkflowHcsPlate.runSource(null, project, selection.settings(), output, "plate-cells",
+                    () -> false, (fraction, message) -> {});
+            check(result.get("IMAGES").size() == 3 && project.getImageList().size() == 3, "all selected fields");
+            check(result.get("OBJECTS").size() == 2, "only labeled fields routed as objects");
+            for (var entry : result.get("OBJECTS")) {
+                var cells = entry.readHierarchy().getDetectionObjects();
+                check(cells.size() == 8, "eight cells over four planes without duplicates");
+                check(cells.stream().allMatch(object -> object instanceof PathCellObject cell
+                        && cell.getNucleusROI() != null
+                        && "plate-cells".equals(cell.getMetadata().get("CI Workflow step"))), "native cells with workflow provenance");
+                check(cells.stream().map(object -> object.getROI().getImagePlane()).distinct().count() == 4,
+                        "all Z/T planes imported");
+            }
+            var report = JsonParser.parseString(Files.readString(output.resolve("cell-import.json"))).getAsJsonArray();
+            check(report.size() == 3 && report.get(2).getAsJsonObject().get("status").getAsString().equals("Missing label layers"),
+                    "missing label report");
+            check(report.get(0).getAsJsonObject().get("status").getAsString().equals(attempt == 0 ? "Imported" : "Already imported"),
+                    "repeat import report");
+        }
     }
 
     private static boolean hasColor(BufferedImage image) {

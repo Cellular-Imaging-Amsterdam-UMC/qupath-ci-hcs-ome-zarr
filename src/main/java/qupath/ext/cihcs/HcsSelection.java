@@ -29,6 +29,7 @@ final class HcsSelection {
     static final Cell EMPTY = new Cell(false, "E");
     final HcsPlate plate;
     ImageType imageType;
+    boolean importCells;
     final Map<String, Cell> cells = new LinkedHashMap<>();
 
     HcsSelection(HcsPlate plate) {
@@ -43,6 +44,10 @@ final class HcsSelection {
         if (path.isBlank()) throw new IOException("Choose an OME-Zarr HCS plate.");
         var selection = new HcsSelection(HcsPlate.open(Path.of(path)));
         if (settings.has("imageType")) selection.imageType = HcsImageTypes.parse(settings.get("imageType").getAsString());
+        var importCells = settings.get("importCells");
+        if (importCells != null && (!importCells.isJsonPrimitive() || !importCells.getAsJsonPrimitive().isBoolean()))
+            throw new IllegalArgumentException("Import QuPath cells must be true or false.");
+        selection.importCells = importCells != null && importCells.getAsBoolean();
         var wells = settings.getAsJsonObject("wells");
         if (wells != null) for (var entry : wells.entrySet()) {
             var value = entry.getValue().getAsJsonObject();
@@ -56,6 +61,7 @@ final class HcsSelection {
         var settings = new JsonObject();
         settings.addProperty("platePath", plate.root().toString());
         settings.addProperty("imageType", imageType.name());
+        settings.addProperty("importCells", importCells);
         var wells = new JsonObject();
         cells.forEach((well, cell) -> {
             if (cell.equals(EMPTY)) return;
