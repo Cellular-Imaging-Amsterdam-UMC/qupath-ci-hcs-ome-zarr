@@ -9,10 +9,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.IntStream;
-
-import qupath.lib.images.servers.ImageServerMetadata;
 
 final class HcsPyramid {
     record Level(ZarrArray array, int width, int height, double downsample, double[] scale) {}
@@ -22,6 +18,7 @@ final class HcsPyramid {
     private final List<Level> levels;
     private final int[] shape;
     private final double[] globalScale;
+    private final boolean calibratedScale;
 
     HcsPyramid(Path group) throws IOException {
         try {
@@ -35,7 +32,11 @@ final class HcsPyramid {
             }
             if (index("x") != axes.size() - 1 || index("y") != axes.size() - 2 || axes.size() < 2)
                 throw new IOException("The Zarr image needs Y, X as its final axes.");
-            globalScale = scale(multiscale.getAsJsonArray("coordinateTransformations"));
+            var globalTransforms = multiscale.getAsJsonArray("coordinateTransformations");
+            globalScale = scale(globalTransforms);
+            var datasetTransforms = multiscale.getAsJsonArray("datasets").get(0).getAsJsonObject()
+                    .getAsJsonArray("coordinateTransformations");
+            calibratedScale = hasScale(globalTransforms) || hasScale(datasetTransforms);
             var items = new ArrayList<Level>();
             for (var entry : multiscale.getAsJsonArray("datasets")) {
                 var dataset = entry.getAsJsonObject();
@@ -86,28 +87,38 @@ final class HcsPyramid {
         }
     }
 
-    void calibrate(ImageServerMetadata.Builder metadata) {
-        double x = physical("x", false), y = physical("y", false);
-        if (x > 0 && y > 0) metadata.pixelSizeMicrons(x, y);
-        double z = physical("z", false);
-        if (size("z") > 1 && z > 0) metadata.zSpacingMicrons(z);
-        double t = physical("t", true);
-        if (size("t") > 1 && t > 0)
-            metadata.timepoints(TimeUnit.SECONDS, IntStream.range(0, size("t")).mapToDouble(i -> i * t).toArray());
+    double physical(String axis, boolean time) {
+        var i = index(axis);
+        if (i < 0 || !calibratedScale) return Double.NaN;
+        return levels.getFirst().scale()[i] * globalScale[i] * unitFactor(units.get(axis), time);
     }
 
-    private double physical(String axis, boolean time) {
-        var i = index(axis);
-        if (i < 0) return Double.NaN;
-        var unit = units.get(axis);
-        double factor = time ? switch (unit) {
-            case "second" -> 1; case "millisecond" -> 0.001; case "minute" -> 60; case "hour" -> 3600;
+    static double unitFactor(String unit, boolean time) {
+        var normalized = unit.strip().toLowerCase(java.util.Locale.ROOT).replace('μ', 'µ');
+        return time ? switch (normalized) {
+            case "nanosecond", "ns" -> 0.000000001;
+            case "microsecond", "µs", "us" -> 0.000001;
+            case "millisecond", "ms" -> 0.001;
+            case "second", "s" -> 1;
+            case "minute", "min" -> 60;
+            case "hour", "h" -> 3600;
+            case "day", "d" -> 86400;
             default -> Double.NaN;
-        } : switch (unit) {
-            case "micrometer" -> 1; case "nanometer" -> 0.001; case "millimeter" -> 1000; case "meter" -> 1_000_000;
+        } : switch (normalized) {
+            case "angstrom", "ångström", "å" -> 0.0001;
+            case "nanometer", "nm" -> 0.001;
+            case "micrometer", "micron", "µm", "um" -> 1;
+            case "millimeter", "mm" -> 1000;
+            case "centimeter", "cm" -> 10000;
+            case "meter", "m" -> 1_000_000;
             default -> Double.NaN;
         };
-        return levels.getFirst().scale()[i] * globalScale[i] * factor;
+    }
+
+    private static boolean hasScale(JsonArray transforms) {
+        if (transforms != null) for (var entry : transforms)
+            if ("scale".equals(HcsPlate.text(entry.getAsJsonObject(), "type", ""))) return true;
+        return false;
     }
 
     private void set(int[] array, String axis, int value) {

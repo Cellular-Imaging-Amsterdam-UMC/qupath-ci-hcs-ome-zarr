@@ -89,9 +89,10 @@ final class HcsUi {
             @Override protected Node createButton(ButtonType type) {
                 var node = super.createButton(type);
                 if (node instanceof Button button) {
-                    button.setGraphic(icon(type == SAVE_STEP ? "save" : "close", 18));
+                    boolean save = type.getButtonData() == ButtonBar.ButtonData.OK_DONE;
+                    button.setGraphic(icon(save ? "save" : "close", 18));
                     button.setMinWidth(Region.USE_PREF_SIZE);
-                    if (type == SAVE_STEP) button.getStyleClass().add("ci-hcs-primary");
+                    if (save) button.getStyleClass().add("ci-hcs-primary");
                     ButtonBar.setButtonUniformSize(button, false);
                 }
                 return node;

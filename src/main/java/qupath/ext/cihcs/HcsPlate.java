@@ -16,12 +16,14 @@ import java.util.Map;
 import java.util.Objects;
 
 /** Metadata-only representation of a local OME-Zarr 0.4 screen. */
-record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells) {
+record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
+                Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages) {
+    record Acquisition(String name, String date) {}
     record Well(String row, String column, String path) {
         String id() { return row + displayColumn(column); }
     }
 
-    record Field(Well well, String path, String id) {
+    record Field(Well well, String path, String id, Integer acquisition) {
         String label(HcsPlate plate) { return plate.name() + " / " + well.id() + " / Field " + id; }
     }
 
@@ -49,8 +51,14 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
                 var well = new Well(row, column, path);
                 if (wells.put(well.id(), well) != null) throw new IOException("Duplicate well: " + well.id());
             }
+            var acquisitions = new LinkedHashMap<Integer, Acquisition>();
+            if (plate.get("acquisitions") instanceof JsonArray values) for (var item : values) {
+                var value = item.getAsJsonObject();
+                acquisitions.put(value.get("id").getAsInt(),
+                        new Acquisition(text(value, "name", ""), text(value, "date_created", "")));
+            }
             return new HcsPlate(root, text(plate, "name", root.getFileName().toString()), rows, columns,
-                    Collections.unmodifiableMap(wells));
+                    Collections.unmodifiableMap(wells), Map.copyOf(acquisitions), HcsOmeXml.read(root));
         } catch (RuntimeException error) {
             throw new IOException("Invalid HCS plate metadata: " + root.getFileName(), error);
         }
@@ -61,10 +69,13 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
             var meta = attributes(group(root, well.path())).getAsJsonObject("well");
             var paths = new ArrayList<Field>();
             for (var item : meta.getAsJsonArray("images")) {
-                var id = item.getAsJsonObject().get("path").getAsString();
+                var info = item.getAsJsonObject();
+                var id = info.get("path").getAsString();
                 if (!id.matches("[\\p{L}\\p{N}_-][\\p{L}\\p{N}_.-]*"))
                     throw new IOException("Invalid field name: " + id);
-                paths.add(new Field(well, well.path() + "/" + id, id));
+                var acquisition = info.get("acquisition");
+                paths.add(new Field(well, well.path() + "/" + id, id,
+                        acquisition != null && acquisition.isJsonPrimitive() ? acquisition.getAsInt() : null));
             }
             if (paths.stream().map(Field::id).distinct().count() != paths.size())
                 throw new IOException("Duplicate field in " + well.id());

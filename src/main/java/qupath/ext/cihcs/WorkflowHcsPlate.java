@@ -20,9 +20,9 @@ public final class WorkflowHcsPlate {
     }
 
     public static ImageData<BufferedImage> openExample(JsonObject settings) throws Exception {
-        var plan = HcsSelection.fromSettings(settings).plan();
-        return new ImageData<>(new HcsImageServer(plan.plate(), plan.picks().getFirst().field()),
-                ImageData.ImageType.FLUORESCENCE);
+        var selection = HcsSelection.fromSettings(settings);
+        var plan = selection.plan();
+        return new HcsImageServer(plan.plate(), plan.picks().getFirst().field()).createImageData(selection.imageType);
     }
     public static void validateRunSettings(JsonObject settings) throws Exception {
         HcsSelection.fromSettings(settings).plan();
@@ -35,7 +35,7 @@ public final class WorkflowHcsPlate {
         var plan = selection.plan();
         selection.writeCsv(output.resolve("plate-layout.csv"), true);
         selection.writeCsv(output.resolve("plate-wells.csv"), false);
-        return HcsProjects.add(gui, project, plan, cancelled, progress);
+        return HcsProjects.add(gui, project, plan, selection.imageType, cancelled, progress);
     }
 
     private WorkflowHcsPlate() {}

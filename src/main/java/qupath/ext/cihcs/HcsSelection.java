@@ -1,6 +1,7 @@
 package qupath.ext.cihcs;
 
 import com.google.gson.JsonObject;
+import qupath.lib.images.ImageData.ImageType;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -27,10 +28,12 @@ final class HcsSelection {
 
     static final Cell EMPTY = new Cell(false, "E");
     final HcsPlate plate;
+    ImageType imageType;
     final Map<String, Cell> cells = new LinkedHashMap<>();
 
     HcsSelection(HcsPlate plate) {
         this.plate = plate;
+        imageType = HcsImageTypes.preferred(plate.root());
         for (var row : plate.rows()) for (var col : plate.columns())
             cells.put(row + HcsPlate.displayColumn(col), EMPTY);
     }
@@ -39,6 +42,7 @@ final class HcsSelection {
         var path = HcsPlate.text(settings, "platePath", "");
         if (path.isBlank()) throw new IOException("Choose an OME-Zarr HCS plate.");
         var selection = new HcsSelection(HcsPlate.open(Path.of(path)));
+        if (settings.has("imageType")) selection.imageType = HcsImageTypes.parse(settings.get("imageType").getAsString());
         var wells = settings.getAsJsonObject("wells");
         if (wells != null) for (var entry : wells.entrySet()) {
             var value = entry.getValue().getAsJsonObject();
@@ -51,6 +55,7 @@ final class HcsSelection {
     JsonObject settings() {
         var settings = new JsonObject();
         settings.addProperty("platePath", plate.root().toString());
+        settings.addProperty("imageType", imageType.name());
         var wells = new JsonObject();
         cells.forEach((well, cell) -> {
             if (cell.equals(EMPTY)) return;

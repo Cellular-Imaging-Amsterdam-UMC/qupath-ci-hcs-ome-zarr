@@ -10,6 +10,7 @@ import qupath.lib.objects.PathObject;
 import qupath.lib.objects.PathObjects;
 import qupath.lib.regions.ImageRegion;
 import qupath.lib.regions.RegionRequest;
+import qupath.lib.roi.interfaces.ROI;
 
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
@@ -29,6 +30,24 @@ import java.util.concurrent.atomic.AtomicLong;
 final class HcsLabels {
     private static final String LABEL_SET = "HCS label set";
     private static final String LABEL_ID = "HCS label ID";
+    static final String COMBINED_CELLS = "HCS combined cells";
+
+    record CellLayers(String cells, String nuclei, String cytoplasm) {
+        static CellLayers from(List<String> labels) {
+            var cells = find(labels, "cells", "cell");
+            var nuclei = find(labels, "nuclei", "nucleus");
+            var cytoplasm = find(labels, "cytoplasm");
+            return cells == null || nuclei == null || cytoplasm == null ? null : new CellLayers(cells, nuclei, cytoplasm);
+        }
+
+        private static String find(List<String> labels, String... names) {
+            for (var label : labels) {
+                var normalized = label.toLowerCase(java.util.Locale.ROOT).replaceFirst("^labels?[_ -]+", "");
+                if (List.of(names).contains(normalized)) return label;
+            }
+            return null;
+        }
+    }
 
     static List<String> names(HcsImageServer server) throws IOException {
         var folder = server.group().resolve("labels");
@@ -57,11 +76,66 @@ final class HcsLabels {
     }
 
     static List<PathObject> objects(HcsImageServer server, String label, int z, int t) throws IOException {
+        var regions = trace(labelPlane(server, label, z, t), request(server, z, t));
+        return regions.entrySet().stream().map(entry -> identify(
+                PathObjects.createDetectionObject(entry.getValue()), label, entry.getKey())).toList();
+    }
+
+    static List<PathObject> cells(HcsImageServer server, CellLayers layers, int z, int t) throws IOException {
+        var cellIds = labelPlane(server, layers.cells(), z, t);
+        var nucleusIds = labelPlane(server, layers.nuclei(), z, t);
+        var cytoplasmIds = labelPlane(server, layers.cytoplasm(), z, t);
+        var owners = new HashMap<Integer, Integer>();
+        var cytoplasmAreas = new HashMap<Integer, Long>();
+        for (int i = 0; i < cellIds.length; i++) {
+            int cell = cellIds[i], nucleus = nucleusIds[i];
+            // Only associate a nucleus when all its pixels fall within the same cell.
+            if (nucleus != 0) owners.merge(nucleus, cell, (first, next) -> first.equals(next) ? first : 0);
+            else if (cell != 0 && cytoplasmIds[i] != 0) cytoplasmAreas.merge(cell, 1L, Long::sum);
+        }
+        // Index nuclei by their cell. This also supports plates whose mask IDs do not agree.
+        for (int i = 0; i < nucleusIds.length; i++) nucleusIds[i] = owners.getOrDefault(nucleusIds[i], 0);
+        var region = request(server, z, t);
+        var cellRegions = trace(cellIds, region);
+        var nucleusRegions = trace(nucleusIds, region);
+        var calibration = server.getPixelCalibration();
+        var result = new ArrayList<PathObject>();
+        for (var entry : cellRegions.entrySet()) {
+            int id = entry.getKey();
+            var object = identify(PathObjects.createCellObject(entry.getValue(), nucleusRegions.get(id)), COMBINED_CELLS, id);
+            var area = cytoplasmAreas.getOrDefault(id, 0L);
+            try (var measurements = object.getMeasurementList()) {
+                measurements.put("HCS cytoplasm label area (px^2)", area);
+                if (calibration.hasPixelSizeMicrons())
+                    measurements.put("HCS cytoplasm label area (µm^2)",
+                            area * calibration.getPixelWidthMicrons() * calibration.getPixelHeightMicrons());
+            }
+            result.add(object);
+        }
+        return List.copyOf(result);
+    }
+
+    private static PathObject identify(PathObject object, String label, int rawId) {
+        var id = Integer.toUnsignedLong(rawId);
+        object.setName((COMBINED_CELLS.equals(label) ? "Cell" : label) + " " + id);
+        object.getMetadata().put(LABEL_SET, label);
+        try (var measurements = object.getMeasurementList()) { measurements.put(LABEL_ID, id); }
+        return object;
+    }
+
+    private static RegionRequest request(HcsImageServer server, int z, int t) {
+        return RegionRequest.createInstance(server.getPath(), 1, 0, 0, server.getWidth(), server.getHeight(), z, t);
+    }
+
+    private static int[] labelPlane(HcsImageServer server, String label, int z, int t) throws IOException {
         var mask = mask(server, label);
         int width = mask.size("x"), height = mask.size("y");
         if ((long) width * height > 32_000_000)
             throw new IOException("Object import is limited to 32 million pixels per plane. The label overlay remains available.");
-        var ids = integers(mask.read(0, t, 0, z, 0, 0, height, width));
+        return integers(mask.read(0, t, 0, z, 0, 0, height, width));
+    }
+
+    private static Map<Integer, ROI> trace(int[] ids, RegionRequest request) throws IOException {
         // QuPath's tracing operates on floats. Dense indices avoid losing exact uint32 instance IDs.
         var index = new HashMap<Integer, Integer>();
         var original = new ArrayList<Integer>();
@@ -74,17 +148,11 @@ final class HcsLabels {
             if (dense > 16_777_216) throw new IOException("Too many distinct label values for one plane.");
             pixels[i] = dense;
         }
-        if (original.size() == 1) return List.of();
-        var request = RegionRequest.createInstance(server.getPath(), 1, 0, 0, width, height, z, t);
-        return ContourTracing.createObjects(SimpleImages.createFloatImage(pixels, width, height), request,
-                1, -1, (roi, value) -> {
-                    var object = PathObjects.createDetectionObject(roi);
-                    long id = Integer.toUnsignedLong(original.get(value.intValue()));
-                    object.setName(label + " " + id);
-                    object.getMetadata().put(LABEL_SET, label);
-                    object.getMeasurementList().put(LABEL_ID, id);
-                    return object;
-                });
+        if (original.size() == 1) return Map.of();
+        var result = new java.util.LinkedHashMap<Integer, ROI>();
+        ContourTracing.createROIs(SimpleImages.createFloatImage(pixels, request.getWidth(), request.getHeight()),
+                request, 1, -1).forEach((value, roi) -> result.put(original.get(value.intValue()), roi));
+        return result;
     }
 
     static boolean alreadyImported(ImageData<?> data, String label, int z, int t) {

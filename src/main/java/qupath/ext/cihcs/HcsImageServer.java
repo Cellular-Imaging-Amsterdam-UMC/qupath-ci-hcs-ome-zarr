@@ -1,9 +1,8 @@
 package qupath.ext.cihcs;
 
-import com.google.gson.JsonObject;
 import qupath.lib.awt.common.BufferedImageTools;
+import qupath.lib.images.ImageData;
 import qupath.lib.images.servers.AbstractTileableImageServer;
-import qupath.lib.images.servers.ImageChannel;
 import qupath.lib.images.servers.ImageServerBuilder.ServerBuilder;
 import qupath.lib.images.servers.ImageServerMetadata;
 import qupath.lib.images.servers.PixelType;
@@ -14,7 +13,6 @@ import java.awt.image.WritableRaster;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -24,12 +22,14 @@ final class HcsImageServer extends AbstractTileableImageServer {
     private final Path group;
     private final HcsPyramid pyramid;
     private final ImageServerMetadata metadata;
+    private final HcsImageMetadata hcsMetadata;
 
     HcsImageServer(HcsPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         this.field = field;
         group = HcsPlate.group(plate.root(), field.path());
         pyramid = new HcsPyramid(group);
+        hcsMetadata = new HcsImageMetadata(plate, field, pyramid, HcsPlate.attributes(group));
         var base = pyramid.levels().getFirst();
         var type = switch (base.array().getDataType().name()) {
             case "u1" -> PixelType.UINT8;
@@ -44,8 +44,8 @@ final class HcsImageServer extends AbstractTileableImageServer {
         for (var level : pyramid.levels()) levels.addLevel(level.downsample(), level.width(), level.height());
         var builder = new ImageServerMetadata.Builder().width(base.width()).height(base.height())
                 .name(field.label(plate)).pixelType(type).sizeZ(pyramid.size("z")).sizeT(pyramid.size("t"))
-                .channels(channels()).levels(levels.build()).preferredTileSize(512, 512).rgb(false);
-        pyramid.calibrate(builder);
+                .channels(hcsMetadata.channels().stream().map(HcsImageMetadata.Channel::info).toList()).levels(levels.build()).preferredTileSize(512, 512).rgb(false);
+        hcsMetadata.calibrate(builder);
         metadata = builder.build();
     }
 
@@ -53,6 +53,14 @@ final class HcsImageServer extends AbstractTileableImageServer {
     HcsPlate.Field field() { return field; }
     Path group() { return group; }
     HcsPyramid pyramid() { return pyramid; }
+    HcsImageMetadata hcsMetadata() { return hcsMetadata; }
+
+    ImageData<BufferedImage> createImageData(ImageData.ImageType type) {
+        var data = new ImageData<BufferedImage>(this, HcsImageTypes.compatible(type, nChannels()));
+        hcsMetadata.applyDetails(data);
+        data.setChanged(false);
+        return data;
+    }
 
     @Override public ImageServerMetadata getOriginalMetadata() { return metadata; }
     @Override public String getServerType() { return "CI HCS OME-Zarr"; }
@@ -93,20 +101,5 @@ final class HcsImageServer extends AbstractTileableImageServer {
             case double[] a -> raster.setSamples(0, 0, w, h, band, a);
             default -> throw new IOException("Unsupported Zarr array: " + values.getClass());
         }
-    }
-
-    private List<ImageChannel> channels() throws IOException {
-        var attributes = HcsPlate.attributes(group);
-        var omero = attributes.getAsJsonObject("omero");
-        var records = omero == null ? null : omero.getAsJsonArray("channels");
-        var channels = new ArrayList<ImageChannel>();
-        for (int c = 0; c < pyramid.size("c"); c++) {
-            var info = records != null && c < records.size() ? records.get(c).getAsJsonObject() : new JsonObject();
-            var name = HcsPlate.text(info, "label", "Channel " + (c + 1));
-            String hex = HcsPlate.text(info, "color", "");
-            int color = hex.matches("[0-9a-fA-F]{6}") ? Integer.parseInt(hex, 16) : ImageChannel.getDefaultChannelColor(c);
-            channels.add(ImageChannel.getInstance(name, color));
-        }
-        return List.copyOf(channels);
     }
 }

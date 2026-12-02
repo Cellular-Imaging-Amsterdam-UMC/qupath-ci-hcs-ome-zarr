@@ -7,6 +7,8 @@ import javafx.stage.Window
 import qupath.lib.gui.QuPathGUI
 import qupath.lib.gui.prefs.PathPrefs
 import qupath.lib.projects.Projects
+import qupath.lib.images.ImageData.ImageType
+import qupath.lib.objects.PathCellObject
 import java.awt.image.BufferedImage
 import java.net.http.*
 import java.nio.file.*
@@ -16,7 +18,7 @@ def root = Path.of(System.getenv('CI_HCS_TEST'))
 def small = Path.of(System.getenv('CI_HCS_SMALL'))
 def labeled = Path.of(System.getenv('CI_HCS_LABELED'))
 PathPrefs.userPathProperty().set(root.resolve('profile').toString())
-PathPrefs.imageTypeSettingProperty().set(PathPrefs.ImageTypeSetting.AUTO_ESTIMATE)
+PathPrefs.imageTypeSettingProperty().set(PathPrefs.ImageTypeSetting.PROMPT)
 
 def onFx = { Closure action ->
     def task = new FutureTask(action as Callable)
@@ -49,7 +51,7 @@ try {
         version: 1,
         steps: [[id:'plate',kind:'HCS_PLATE',x:20,y:80,settings:[:]],
                 [id:'check',kind:'IMAGE_CHECK',x:340,y:80,
-                 settings:[calibration:true,channels:['Channel 1'],saturation:false,maxPercent:100,onFailure:'STOP']]],
+                 settings:[calibration:true,channels:['dapi'],saturation:false,maxPercent:100,onFailure:'STOP']]],
         links: [[source:'plate',target:'check',port:'IMAGES']]
     ]))
     def plates = onFx {
@@ -80,16 +82,46 @@ try {
             plates.lookupAll('.ci-hcs-thumb').count { it.graphic instanceof ImageView && it.graphic.image != null } >= 2
         }
     }
-    onFx { control(plates, '.ci-hcs-thumb', 'Field 0').fire() }
-    waitFor('field opened as project entry') { onFx { gui.imageData && project.imageList.size() == 1 } }
+    def typeButton = onFx { control(plates, '.button', 'Image type…') }
+    Platform.runLater { typeButton.fire() }
+    def typeDialog = dialog('HCS plate image type')
+    onFx {
+        def pane = typeDialog.scene.root
+        pane.applyCss()
+        pane.lookup('.combo-box').value = ImageType.OTHER
+        pane.lookupAll('.button').find { it instanceof Button && it.defaultButton }.fire()
+    }
+    onFx {
+        def thumb = control(plates, '.ci-hcs-thumb', 'Field 0')
+        def image = thumb.graphic.image
+        assert (0 ..< image.height.toInteger()).any { y ->
+            (0 ..< image.width.toInteger()).any { x ->
+                def color = image.pixelReader.getColor(x, y)
+                color.red != color.green || color.green != color.blue
+            }
+        }
+        thumb.fire()
+    }
+    def detachedViewerField = plates.class.getDeclaredField('previewViewer')
+    detachedViewerField.accessible = true
+    def detachedViewer = onFx { detachedViewerField.get(plates) }
+    def previewWindow = onFx { detachedViewer.view.scene.window }
+    def preview = onFx {
+        assert project.imageList.empty && gui.imageData == null
+        assert detachedViewer.imageData.imageType == ImageType.OTHER
+        def button = control(previewWindow.scene.root, '.button', 'Add to project')
+        def imports = control(previewWindow.scene.root, '.menu-button', 'Import objects')
+        assert button && !button.disabled && imports.disabled
+        detachedViewer.imageData
+    }
     def layer = onFx {
-        def show = control(plates, '.check-box', 'Show labels')
+        def show = control(previewWindow.scene.root, '.check-box', 'Show labels')
         assert show && !show.disabled
         show.fire()
-        def cells = control(plates, '.check-box', 'cells')
+        def cells = control(previewWindow.scene.root, '.check-box', 'cells')
         assert cells && !cells.disabled
         cells.fire()
-        def overlay = gui.viewer.customOverlayLayers.find { it.class.name.contains('HcsLabels') }
+        def overlay = detachedViewer.customOverlayLayers.find { it.class.name.contains('HcsLabels') }
         assert overlay
         overlay
     }
@@ -104,6 +136,35 @@ try {
             def pixels = tile.invoke(rendered)
             pixels.getRGB(0, 0, pixels.width, pixels.height, null, 0, pixels.width).any { it != 0 }
         }
+    }
+    onFx {
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(previewWindow.scene.snapshot(null), null),
+                'png', root.resolve('field-preview.png').toFile())
+        control(previewWindow.scene.root, '.button', 'Add to project').fire()
+        assert project.imageList.size() == 1 && !previewWindow.showing
+        assert gui.imageData.is(preview) && project.getEntry(preview) != null
+        def imports = control(plates, '.menu-button', 'Import objects')
+        assert !imports.disabled
+        imports.items.find { it.text?.startsWith('QuPath cells') }.fire()
+    }
+    waitFor('combined cell import') {
+        onFx {
+            def cells = preview.hierarchy.detectionObjects
+            cells.size() == 552 && cells.every { it instanceof PathCellObject && it.nucleusROI != null }
+        }
+    }
+    onFx {
+        project.getEntry(preview).saveImageData(preview)
+        control(plates, '.ci-hcs-thumb', 'Field 1').fire()
+        def secondViewer = detachedViewerField.get(plates)
+        assert secondViewer.imageData.imageType == ImageType.OTHER
+        assert project.imageList.size() == 1 && project.getEntry(secondViewer.imageData) == null
+        assert control(secondViewer.view.scene.root, '.menu-button', 'Import objects').disabled
+        control(plates, '.ci-hcs-thumb', 'Field 0').fire()
+        assert detachedViewerField.get(plates) == null
+        assert gui.imageData.imageType == ImageType.OTHER
+        assert project.getEntry(gui.imageData) != null
+        assert gui.imageData.hierarchy.detectionObjects.size() == 552
     }
     onFx {
         gui.imageData.setChanged(false)

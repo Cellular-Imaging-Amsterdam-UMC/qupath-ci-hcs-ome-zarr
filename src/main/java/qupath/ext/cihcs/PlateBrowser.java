@@ -4,14 +4,19 @@ import javafx.application.Platform;
 import javafx.concurrent.Task;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
+import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 import javafx.stage.DirectoryChooser;
+import javafx.stage.Stage;
 import qupath.lib.gui.QuPathGUI;
+import qupath.lib.gui.commands.Commands;
+import qupath.lib.gui.viewer.QuPathViewer;
 import qupath.lib.images.ImageData;
 
 import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -44,9 +49,17 @@ final class PlateBrowser extends VBox {
     private final TilePane previews = new TilePane(7, 7);
     private final FlowPane labelOptions = new FlowPane(7, 5);
     private final Button mapButton = HcsUi.button("Plate map…", "plate");
+    private final Button typeButton = HcsUi.button("Image type…", "plate");
+    private final Button calibrationButton = HcsUi.button("Calibration…", "plate");
+    private final Button addToProject = HcsUi.button("Add to project", "save");
     private final Slider opacity = new Slider(0, 100, 45);
     private final CheckBox showLabels = new CheckBox("Show labels");
     private final MenuButton addLabels = new MenuButton("Import objects", HcsUi.icon("images", 18));
+    private final VBox imageControls;
+    private Stage previewStage;
+    private QuPathViewer previewViewer;
+    private VBox previewFooter;
+    private final Label previewCalibration = new Label();
     private Task<?> thumbTask;
     private TreeItem<Node> activeWell;
     private HcsPlate activePlate;
@@ -61,7 +74,14 @@ final class PlateBrowser extends VBox {
         open.setOnAction(event -> choosePlate());
         mapButton.setDisable(true);
         mapButton.setOnAction(event -> showMap());
-        var actions = new FlowPane(7, 5, open, mapButton);
+        typeButton.setDisable(true);
+        typeButton.setOnAction(event -> {
+            var plate = activePlate;
+            if (plate != null) chooseImageType(plate, () -> updatePlateType(plate));
+        });
+        calibrationButton.setDisable(true);
+        calibrationButton.setOnAction(event -> chooseCalibration());
+        var actions = new FlowPane(7, 5, open, mapButton, typeButton, calibrationButton);
 
         tree.setShowRoot(false);
         tree.setMinHeight(100);
@@ -92,15 +112,25 @@ final class PlateBrowser extends VBox {
         opacity.setAccessibleText("Label opacity");
         opacity.valueProperty().addListener((obs, before, value) ->
                 overlays.values().forEach(overlay -> overlay.opacity((float) (value.doubleValue() / 100))));
-        showLabels.setOnAction(event -> updateLabelControls(gui.getImageData()));
-        var labels = new VBox(5, new FlowPane(7, 5, showLabels, new Label("Opacity"), opacity, addLabels), labelOptions);
-        gui.imageDataProperty().addListener((obs, old, image) -> updateLabelControls(image));
-        gui.viewerProperty().addListener((obs, old, viewer) -> updateLabelControls(gui.getImageData()));
-        gui.projectProperty().addListener((obs, old, project) -> findProjectPlates());
+        showLabels.setOnAction(event -> updateLabelControls(displayViewer().getImageData()));
+        addToProject.setOnAction(event -> addCurrentToProject());
+        imageControls = new VBox(5, new FlowPane(7, 5, showLabels, new Label("Opacity"), opacity),
+                new FlowPane(7, 5, addToProject, addLabels), labelOptions);
+        gui.imageDataProperty().addListener((obs, old, image) -> {
+            if (previewViewer == null) updateLabelControls(image);
+        });
+        gui.viewerProperty().addListener((obs, old, viewer) -> {
+            if (previewViewer == null) updateLabelControls(gui.getImageData());
+        });
+        gui.projectProperty().addListener((obs, old, project) -> {
+            findProjectPlates();
+            updateRegistration(displayViewer().getImageData());
+        });
+        gui.readOnlyProperty().addListener((obs, old, readOnly) -> updateRegistration(displayViewer().getImageData()));
 
         status.setWrapText(true);
         VBox.setVgrow(split, Priority.ALWAYS);
-        getChildren().addAll(actions, split, labels, status);
+        getChildren().addAll(actions, split, imageControls, status);
         updateLabelControls(gui.getImageData());
         findProjectPlates();
     }
@@ -114,8 +144,45 @@ final class PlateBrowser extends VBox {
         var file = chooser.showDialog(gui.getStage());
         if (file != null) {
             status.setText("Reading plate metadata…");
-            submit(() -> HcsPlate.open(file.toPath()), plate -> installPlate(plate, true), this::report);
+            submit(() -> HcsPlate.open(file.toPath()),
+                    plate -> chooseImageType(plate, () -> installPlate(plate, true)), this::report);
         }
+    }
+
+    private void chooseImageType(HcsPlate plate, Runnable confirmed) {
+        submit(() -> HcsImageTypes.options(plate), options -> {
+            var chosen = HcsImageTypes.choose(gui.getStage(), plate, options);
+            if (chosen.isPresent()) confirmed.run();
+            else status.setText("Plate image type selection cancelled.");
+        }, this::report);
+    }
+
+    private void updatePlateType(HcsPlate plate) {
+        typeButton.setTooltip(new Tooltip("Plate image type: " + HcsImageTypes.preferred(plate.root())));
+    }
+
+    private void chooseCalibration() {
+        var plate = activePlate;
+        if (plate == null) return;
+        submit(() -> {
+            for (var well : plate.wells().values()) {
+                var fields = plate.fields(well);
+                if (!fields.isEmpty()) try (var server = new HcsImageServer(plate, fields.getFirst())) {
+                    return server.hcsMetadata();
+                }
+            }
+            throw new java.io.IOException("No field is available to read this plate's calibration.");
+        }, metadata -> {
+            HcsPlateCalibration.choose(gui.getStage(), plate, metadata);
+            var image = displayViewer().getImageData();
+            if (image != null && image.getServer() instanceof HcsImageServer server
+                    && server.plate().root().equals(plate.root())) {
+                var changed = image.isChanged();
+                server.hcsMetadata().updatePixelSize(image);
+                image.setChanged(changed);
+                updatePreviewCalibration(image);
+            }
+        }, this::report);
     }
 
     void installPlate(HcsPlate plate, boolean select) {
@@ -175,6 +242,9 @@ final class PlateBrowser extends VBox {
         var node = item.getValue();
         activePlate = node.plate();
         mapButton.setDisable(false);
+        typeButton.setDisable(false);
+        calibrationButton.setDisable(false);
+        updatePlateType(activePlate);
         var well = node.well() == null ? null : node.field() == null ? item : item.getParent();
         if (well != null && well.getParent().getValue().well() != null) well = well.getParent();
         if (well == activeWell) return;
@@ -224,7 +294,7 @@ final class PlateBrowser extends VBox {
                 if (Thread.currentThread().isInterrupted()) break;
                 var card = cards.get(i);
                 try (var server = new HcsImageServer(node.plate(), fields.get(i))) {
-                    var thumbnail = SwingFXUtils.toFXImage(thumbnail(server), null);
+                    var thumbnail = SwingFXUtils.toFXImage(HcsThumbnail.render(server), null);
                     Platform.runLater(() -> {
                         if (previews.getChildren().contains(card)) ((ImageView) card.getGraphic()).setImage(thumbnail);
                     });
@@ -238,46 +308,182 @@ final class PlateBrowser extends VBox {
         }, ignored -> {}, this::report);
     }
 
-    // Read the lowest pyramid, then create a lightweight grayscale navigation preview.
-    private static BufferedImage thumbnail(HcsImageServer server) throws Exception {
-        var pyramid = server.pyramid();
-        var array = pyramid.levels().getLast();
-        var width = Math.min(array.width(), 1024);
-        var height = Math.min(array.height(), 1024);
-        var samples = pyramid.read(pyramid.levels().size() - 1, 0, 0, 0, 0, 0, height, width);
-        int targetW = Math.min(width, 96), targetH = Math.min(height, 96);
-        var image = new BufferedImage(targetW, targetH, BufferedImage.TYPE_BYTE_GRAY);
-        var values = new double[targetW * targetH];
-        for (int y = 0; y < targetH; y++) for (int x = 0; x < targetW; x++) {
-            var offset = (y * height / targetH) * width + x * width / targetW;
-            values[y * targetW + x] = switch (samples) {
-                case byte[] a -> a[offset] & 0xff;
-                case short[] a -> server.getPixelType().isUnsignedInteger() ? a[offset] & 0xffff : a[offset];
-                default -> ((Number) java.lang.reflect.Array.get(samples, offset)).doubleValue();
-            };
-        }
-        var sorted = values.clone();
-        java.util.Arrays.sort(sorted);
-        var low = sorted[sorted.length / 20];
-        var high = Math.max(low + 1, sorted[sorted.length * 99 / 100]);
-        for (int i = 0; i < values.length; i++)
-            values[i] = Math.max(0, Math.min(255, (values[i] - low) * 255 / (high - low)));
-        image.getRaster().setSamples(0, 0, targetW, targetH, 0, values);
-        return image;
-    }
-
     private void openField(HcsPlate plate, HcsPlate.Field field) {
         try {
             var project = gui.getProject();
-            if (project == null || gui.isReadOnly()) {
-                if (!gui.openImage(gui.getViewer(), HcsServerBuilder.previewUri(plate, field).toASCIIString(), false, false))
-                    status.setText("The field was not opened.");
+            var existing = HcsProjects.find(project, plate, field);
+            if (existing == null) {
+                preview(plate, field);
                 return;
             }
-            var plan = new HcsSelection.Plan(plate, List.of(new HcsSelection.Pick(field, null)));
-            var entries = HcsProjects.add(gui, project, plan, () -> false, (fraction, message) -> {});
-            if (gui.openImageEntry(entries.getFirst())) status.setText(field.label(plate));
+
+            for (var other : gui.getAllViewers()) {
+                if (other.getImageData() != null && project.getEntry(other.getImageData()) == existing) {
+                    gui.getViewerManager().setActiveViewer(other);
+                    closePreview();
+                    status.setText(field.label(plate));
+                    return;
+                }
+            }
+            var viewer = gui.getViewer();
+            if (!mayReplace(viewer.getImageData())) return;
+            var fresh = !existing.hasImageData();
+            var data = existing.readImageData();
+            if (data.getServer() instanceof HcsImageServer server) {
+                if (fresh) {
+                    var type = HcsImageTypes.preferred(plate.root());
+                    data.setImageType(HcsImageTypes.compatible(type, server.nChannels()));
+                    server.hcsMetadata().applyDetails(data);
+                }
+                if (HcsPlateCalibration.preferred(plate.root()) != null) server.hcsMetadata().updatePixelSize(data);
+                data.setChanged(false);
+            }
+            try {
+                viewer.setImageData(data);
+                if (fresh && data.getServer() instanceof HcsImageServer server) {
+                    server.hcsMetadata().applyDisplay(viewer);
+                    data.setChanged(false);
+                }
+            } catch (Exception error) {
+                if (viewer.getImageData() != data) data.getServer().close();
+                throw error;
+            }
+            closePreview();
+            status.setText(field.label(plate));
         } catch (Exception error) { report(error); }
+    }
+
+    private QuPathViewer displayViewer() { return previewViewer == null ? gui.getViewer() : previewViewer; }
+
+    private void preview(HcsPlate plate, HcsPlate.Field field) throws Exception {
+        var current = previewViewer == null ? null : previewViewer.getImageData();
+        if (current != null && current.getServer() instanceof HcsImageServer active
+                && active.plate().root().equals(plate.root()) && active.field().path().equals(field.path())) {
+            previewStage.toFront();
+            return;
+        }
+
+        // QuPath's Project browser imports every image shown in its main viewer. Use an unattached
+        // native viewer for the preview so the project is updated only by the explicit button.
+        var server = new HcsImageServer(plate, field);
+        var data = server.createImageData(HcsImageTypes.preferred(plate.root()));
+        try {
+            if (previewStage == null) createPreview();
+            previewStage.setTitle("HCS preview · " + field.label(plate));
+            if (!previewStage.isShowing()) previewStage.show();
+            previewViewer.setImageData(data);
+            server.hcsMetadata().applyDisplay(previewViewer);
+            data.setChanged(false);
+            updateLabelControls(data);
+            updatePreviewCalibration(data);
+            previewStage.toFront();
+            status.setText(field.label(plate));
+        } catch (Exception error) {
+            if (previewViewer == null || previewViewer.getImageData() != data) server.close();
+            throw error;
+        } finally {
+            if (current != null && previewViewer != null && previewViewer.getImageData() != current)
+                current.getServer().close();
+        }
+    }
+
+    private void createPreview() {
+        var detached = new QuPathViewer(gui.getImageRegionStore(), gui.getOverlayOptions());
+        var window = new Stage();
+        window.initOwner(gui.getStage());
+        previewViewer = detached;
+        previewStage = window;
+        var previewStatus = new Label();
+        previewStatus.textProperty().bind(status.textProperty());
+        previewStatus.setWrapText(true);
+        getChildren().remove(imageControls);
+        previewFooter = new VBox(7, previewCalibration, imageControls, previewStatus);
+        previewFooter.setPadding(new Insets(9));
+        var pane = new BorderPane(detached.getView(), null, null, previewFooter, null);
+        HcsUi.style(pane);
+        window.setScene(new Scene(pane, 960, 730));
+        window.setMinWidth(450);
+        window.setMinHeight(330);
+        window.setOnHidden(event -> {
+            var image = detached.getImageData();
+            previewFooter.getChildren().removeAll(imageControls, previewCalibration);
+            getChildren().add(getChildren().indexOf(status), imageControls);
+            previewStage = null;
+            previewViewer = null;
+            previewFooter = null;
+            updateLabelControls(gui.getImageData());
+            detached.closeViewer();
+            if (image != null && gui.getAllViewers().stream().noneMatch(viewer -> viewer.getImageData() == image)) {
+                try { image.getServer().close(); }
+                catch (Exception error) { report(error); }
+            }
+        });
+    }
+
+    private void closePreview() {
+        if (previewStage != null) previewStage.hide();
+    }
+
+    private void updatePreviewCalibration(ImageData<BufferedImage> image) {
+        var calibration = image.getServer().getPixelCalibration();
+        var scale = calibration.hasPixelSizeMicrons()
+                ? String.format(java.util.Locale.ROOT, "%s × %s µm/px", calibration.getPixelWidthMicrons(), calibration.getPixelHeightMicrons())
+                : "Pixel size unspecified";
+        previewCalibration.setText(scale);
+    }
+
+    private boolean mayReplace(ImageData<BufferedImage> current) throws IOException {
+        if (current == null || !current.isChanged() || gui.isReadOnly()) return true;
+        var dialog = new Alert(Alert.AlertType.CONFIRMATION, "Save changes to the current image before opening another field?",
+                ButtonType.YES, ButtonType.NO, ButtonType.CANCEL);
+        dialog.initOwner(gui.getStage());
+        dialog.setTitle("Save changes");
+        var choice = dialog.showAndWait().orElse(ButtonType.CANCEL);
+        if (choice == ButtonType.NO) return true;
+        if (choice != ButtonType.YES || !Commands.promptToSaveImageData(gui, current, true)) return false;
+        if (gui.getProject() != null) gui.getProject().syncChanges();
+        return true;
+    }
+
+    private void addCurrentToProject() {
+        var viewer = displayViewer();
+        var image = viewer.getImageData();
+        var project = gui.getProject();
+        if (image == null || !(image.getServer() instanceof HcsImageServer server) || project == null || gui.isReadOnly()) return;
+        try {
+            if (HcsProjects.find(project, server.plate(), server.field()) != null) {
+                openField(server.plate(), server.field());
+                return;
+            }
+            var main = gui.getViewer();
+            if (viewer != main && !mayReplace(main.getImageData())) return;
+            HcsProjects.addPreview(gui, project, server, image);
+            if (viewer != main) {
+                main.setImageData(image);
+                main.setZPosition(viewer.getZPosition());
+                main.setTPosition(viewer.getTPosition());
+                closePreview();
+            } else updateRegistration(image);
+            status.setText("Added " + server.field().label(server.plate()) + " to the project.");
+        } catch (Exception error) { report(error); }
+    }
+
+    private boolean registered(ImageData<BufferedImage> image) {
+        var project = gui.getProject();
+        return image != null && project != null && project.getEntry(image) != null;
+    }
+
+    private void updateRegistration(ImageData<BufferedImage> image) {
+        var hasProject = gui.getProject() != null && !gui.isReadOnly();
+        var isHcs = image != null && image.getServer() instanceof HcsImageServer;
+        var added = isHcs && registered(image);
+        boolean hasExisting = !added && isHcs && hasProject && image.getServer() instanceof HcsImageServer server
+                && HcsProjects.find(gui.getProject(), server.plate(), server.field()) != null;
+        addToProject.setText(hasExisting ? "Open project image" : "Add to project");
+        addToProject.setDisable(!hasProject || !isHcs || added);
+        addToProject.setTooltip(new Tooltip(added ? "This field is in the project." : "Add the current field to a writable project."));
+        addLabels.setDisable(!hasProject || !added || addLabels.getItems().isEmpty());
+        addLabels.setTooltip(new Tooltip(added ? "Import segmentation labels as QuPath objects." : "Add the image to the project first."));
     }
 
     private void showMap() {
@@ -331,7 +537,7 @@ final class PlateBrowser extends VBox {
         overlays.clear();
         labelOptions.getChildren().clear();
         addLabels.getItems().clear();
-        addLabels.setDisable(true);
+        updateRegistration(image);
         showLabels.setDisable(true);
         opacity.setDisable(true);
         if (image == null || !(image.getServer() instanceof HcsImageServer server)) return;
@@ -340,18 +546,25 @@ final class PlateBrowser extends VBox {
             var names = HcsLabels.names(server);
             showLabels.setDisable(names.isEmpty());
             opacity.setDisable(names.isEmpty() || !showLabels.isSelected());
-            addLabels.setDisable(names.isEmpty() || gui.isReadOnly());
+            var cellLayers = HcsLabels.CellLayers.from(names);
+            if (cellLayers != null) {
+                var cells = new MenuItem("QuPath cells (cell + nucleus + cytoplasm)", HcsUi.icon("images", 16));
+                cells.setOnAction(event -> importObjects(image, HcsLabels.COMBINED_CELLS, "cells",
+                        (z, t) -> HcsLabels.cells(server, cellLayers, z, t)));
+                addLabels.getItems().addAll(cells, new SeparatorMenuItem());
+            }
             for (var name : names) {
                 var text = name.replaceFirst("^labels_", "").replace('_', ' ');
                 var item = new MenuItem(text);
-                item.setOnAction(event -> importLabel(image, server, name));
+                item.setOnAction(event -> importObjects(image, name, "detections",
+                        (z, t) -> HcsLabels.objects(server, name, z, t)));
                 addLabels.getItems().add(item);
                 var box = new CheckBox(text);
                 box.setDisable(!showLabels.isSelected());
                 box.setOnAction(event -> {
                     if (box.isSelected()) {
                         try {
-                            var viewer = gui.getViewer();
+                            var viewer = displayViewer();
                             var overlay = new HcsLabels.Overlay(viewer, server, name, executor, this::report);
                             overlay.opacity((float) (opacity.getValue() / 100));
                             overlays.put(name, overlay);
@@ -365,10 +578,12 @@ final class PlateBrowser extends VBox {
                 });
                 labelOptions.getChildren().add(box);
             }
+            updateRegistration(image);
         } catch (Exception error) { report(error); }
     }
 
-    private void importLabel(ImageData<BufferedImage> image, HcsImageServer server, String name) {
+    private void importObjects(ImageData<BufferedImage> image, String name, String kind, ObjectReader read) {
+        if (!registered(image) || gui.isReadOnly()) return;
         var viewer = gui.getViewer();
         int z = viewer.getZPosition(), t = viewer.getTPosition();
         if (HcsLabels.alreadyImported(image, name, z, t)) {
@@ -376,12 +591,17 @@ final class PlateBrowser extends VBox {
             return;
         }
         status.setText("Tracing " + name + "…");
-        submit(() -> HcsLabels.objects(server, name, z, t), objects -> {
-            if (viewer.getImageData() != image || gui.isReadOnly()) return;
+        submit(() -> read.read(z, t), objects -> {
+            if (viewer.getImageData() != image || gui.isReadOnly() || !registered(image)) return;
             if (HcsLabels.alreadyImported(image, name, z, t)) return;
             image.getHierarchy().addObjects(objects);
-            status.setText("Imported " + objects.size() + " detections");
+            status.setText("Imported " + objects.size() + " " + kind);
         }, this::report);
+    }
+
+    @FunctionalInterface
+    private interface ObjectReader {
+        List<qupath.lib.objects.PathObject> read(int z, int t) throws java.io.IOException;
     }
 
     private void report(Exception error) { status.setText(error.getMessage() == null ? error.toString() : error.getMessage()); }

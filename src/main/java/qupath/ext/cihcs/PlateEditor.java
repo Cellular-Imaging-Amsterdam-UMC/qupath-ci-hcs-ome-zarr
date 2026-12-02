@@ -22,6 +22,7 @@ final class PlateEditor {
     private final Label source = new Label("Choose a local OME-Zarr HCS plate to edit its wells.");
     private final Label status = new Label();
     private final TextField content = new TextField("CTL");
+    private final ComboBox<qupath.lib.images.ImageData.ImageType> imageType = new ComboBox<>();
     private final ToggleGroup mode = new ToggleGroup();
     private final RadioButton selectMode = new RadioButton("Select wells");
     private final RadioButton contentsMode = new RadioButton("Assign content");
@@ -59,7 +60,11 @@ final class PlateEditor {
         var matrix = action("Save matrix CSV…", "save", () -> saveCsv(true));
         var list = action("Save list CSV…", "save", () -> saveCsv(false));
         templateButtons.addAll(List.of(blank, load, matrix, list));
-        var templates = new FlowPane(8, 6, blank, load, matrix, list);
+        imageType.setAccessibleText("Plate image type");
+        imageType.valueProperty().addListener((obs, previous, type) -> {
+            if (selection != null && type != null) selection.imageType = type;
+        });
+        var templates = new FlowPane(8, 6, blank, load, matrix, list, new Label("Image type"), imageType);
 
         selectMode.setToggleGroup(mode);
         contentsMode.setToggleGroup(mode);
@@ -147,8 +152,13 @@ final class PlateEditor {
         table.setPlaceholder(new Label("Choose a plate to show its wells."));
     }
 
-    private void install(HcsSelection next) {
+    private void install(HcsSelection next) throws java.io.IOException {
+        var options = HcsImageTypes.options(next.plate);
+        var selectedType = options.contains(next.imageType) ? next.imageType : qupath.lib.images.ImageData.ImageType.OTHER;
         selection = next;
+        imageType.getItems().setAll(options);
+        imageType.setValue(selectedType);
+        next.imageType = selectedType;
         source.setText(next.plate.name() + " · " + next.plate.root().getFileName());
         source.setTooltip(new Tooltip(next.plate.root().toString()));
         wells.clear();
@@ -196,6 +206,7 @@ final class PlateEditor {
 
     private void refresh() {
         templateButtons.forEach(button -> button.setDisable(selection == null));
+        imageType.setDisable(selection == null);
         dialog.getDialogPane().lookupButton(HcsUi.SAVE_STEP)
                 .setDisable(selection == null || selection.selectedCount() == 0);
         if (selection == null) return;
@@ -237,14 +248,19 @@ final class PlateEditor {
         return confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK;
     }
 
-    private void blank() {
-        if (confirmReplace()) install(new HcsSelection(selection.plate));
+    private void blank() throws java.io.IOException {
+        if (confirmReplace()) {
+            var blank = new HcsSelection(selection.plate);
+            blank.imageType = selection.imageType;
+            install(blank);
+        }
     }
 
     private void openCsv() throws Exception {
         var file = csvChooser("Open plate CSV").showOpenDialog(window());
         if (file == null) return;
         var imported = HcsSelection.readCsv(file.toPath(), selection.plate);
+        imported.imageType = selection.imageType;
         if (confirmReplace()) install(imported);
     }
 

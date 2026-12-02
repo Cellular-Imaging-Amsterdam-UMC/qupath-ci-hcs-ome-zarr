@@ -20,7 +20,7 @@ $work = (New-Item -ItemType Directory -Force (Join-Path $repo "build/hcs-smoke-$
 $classpath = "$app\*;$($jar.FullName)"
 & (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsSmoke.java')
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work
+& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-headless-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($WorkflowJar) {

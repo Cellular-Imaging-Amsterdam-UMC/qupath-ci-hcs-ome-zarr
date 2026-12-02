@@ -4,13 +4,15 @@ Browse local OME-Zarr 0.4 high-content screening plates in QuPath 0.7.0. Install
 
 ## Browse a plate
 
-Open **Plates** beside **Project**, then choose **Open plate…** and select the whole OME-Zarr directory. The tree groups fields by plate, row and well column. Use **Plate map…** to jump to a well. Opening a field shows it in the regular QuPath viewer and adds or reuses its project entry when a writable project is open. The ordinary QuPath image import can also enumerate the fields of a supported plate.
+Open **Plates** beside **Project**, choose **Open plate…** and select the whole OME-Zarr directory. Select an image type once for the plate. The tree groups fields by plate, row and well column. Use **Plate map…** to jump to a well and the color field thumbnails to open unregistered images in a QuPath preview window. Use **Add to project** to move the current image to the main viewer and register it. The ordinary QuPath image import can also enumerate the fields of a supported plate.
 
-If the field contains segmentation labels, **Show labels** enables individual overlay toggles and opacity. **Import objects** converts a selected label layer on the current Z/T plane to QuPath detections. Imported detections carry the original numeric label ID.
+If the field contains segmentation labels, **Show labels** enables individual overlay toggles and opacity. After adding the image to the project, **Import objects** converts a selected label layer on the current Z/T plane to QuPath detections. If cell, nucleus and cytoplasm layers are available, **QuPath cells** makes native cell objects from the cell and nuclear masks and adds measured cytoplasm mask area. Imported objects carry their original numeric instance IDs.
+
+QuPath uses OME-XML first for calibrated dimensions, channel names and colors when the plate maps its XML series to fields. **Calibration…** can supply a local XY pixel size for fields that lack the corresponding XML value. QuPath uses NGFF to fill remaining calibration values and uses OMERO display windows when available. The project keeps the source calibration values and useful annotations such as excitation, emission and acquisition metadata.
 
 ## Select wells in CI Workflow
 
-Install CI Workflow 0.1.4 or newer and add the **HCS Plate** source step. Open its settings, choose the plate and select wells on the plate map or in the well list. Use **Assign content** to label wells. Connect the **Images** output to an image input on the next step. For a plate-only workflow, remove the default **Project images** source and connect the plate directly. The first selected field can preview downstream settings before the workflow runs.
+Install CI Workflow 0.1.4 or newer and add the **HCS Plate** source step. Open its settings, choose the plate and select wells on the plate map or in the well list. Use **Assign content** to label wells. Connect the **Images** output to an image input on the next step. For a plate-only workflow, remove the default **Project images** source and connect the plate directly. The first selected field can preview downstream settings before the workflow runs. The step also saves the image type for newly registered fields.
 
 Each selected well forwards all its fields. QuPath saves their well and content codes in project image metadata. The run folder contains both CSV representations of the assignment. Start the workflow from the QuPath dialog after reviewing the selection.
 
