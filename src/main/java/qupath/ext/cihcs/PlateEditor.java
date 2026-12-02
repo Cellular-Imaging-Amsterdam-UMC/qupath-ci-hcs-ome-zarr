@@ -47,7 +47,7 @@ final class PlateEditor {
         });
         dialog.setResultConverter(button -> button == HcsUi.SAVE_STEP ? selection.settings() : null);
 
-        var choose = HcsUi.plateChooser("Choose plate…", owner,
+        var choose = HcsUi.plateChooser(owner,
                 () -> selection == null ? null : selection.plate.root(), this::choosePlate);
         source.setWrapText(true);
         source.setMaxWidth(Double.MAX_VALUE);

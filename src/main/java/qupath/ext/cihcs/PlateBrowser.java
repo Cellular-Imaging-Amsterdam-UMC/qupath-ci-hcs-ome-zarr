@@ -67,8 +67,8 @@ final class PlateBrowser extends VBox {
         setSpacing(8);
         HcsUi.style(this);
 
-        openPlateButton = HcsUi.plateChooser("Open plate…", gui.getStage(), this::selectedPlate, this::openPlate);
-        var open = openPlateButton;
+        openPlateButton = HcsUi.plateChooser(gui.getStage(), this::selectedPlate, this::openPlate);
+        openPlateButton.setMaxWidth(Double.MAX_VALUE);
         mapButton.setDisable(true);
         mapButton.setOnAction(event -> showMap());
         typeButton.setDisable(true);
@@ -80,7 +80,8 @@ final class PlateBrowser extends VBox {
         calibrationButton.setOnAction(event -> chooseCalibration());
         closePlateButton.setDisable(true);
         closePlateButton.setOnAction(event -> closePlate());
-        var actions = new FlowPane(7, 5, open, closePlateButton, mapButton, typeButton, calibrationButton);
+        var plateActions = new FlowPane(7, 5, mapButton, closePlateButton, typeButton, calibrationButton);
+        var actions = new VBox(5, openPlateButton, plateActions);
 
         tree.setShowRoot(false);
         tree.setMinHeight(100);

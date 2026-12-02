@@ -68,6 +68,35 @@ try {
         gui.analysisTabPane.selectionModel.select(tab)
         tab.content
     }
+    def openMenu = onFx {
+        plates.applyCss()
+        plates.layout()
+        def open = plates.lookupAll('.split-menu-button').find { it instanceof SplitMenuButton && it.text == 'Open OME-Zarr' }
+        def map = control(plates, '.button', 'Plate map…')
+        assert open && map && open.items*.text == ['Open PICO experiment.db']
+        assert open.width >= plates.width - plates.insets.left - plates.insets.right - 1
+        assert map.localToScene(0, 0).y >= open.localToScene(0, 0).y + open.height
+        assert open.lookup('.label').lookup('.text').text == 'Open OME-Zarr'
+        def extension = gui.getMenu('Extensions>CI HCS', false)
+        assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db']
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(plates.snapshot(null, null), null),
+                'png', root.resolve('hcs-open-layout.png').toFile())
+        open.show()
+        open
+    }
+    waitFor('full Pico menu label') {
+        onFx {
+            def popup = Window.windows.find { it.showing && it instanceof javafx.stage.PopupWindow
+                    && it.scene.root.lookupAll('.label').any { label -> label instanceof Label && label.text == 'Open PICO experiment.db' } }
+            if (popup == null) return false
+            def label = popup.scene.root.lookupAll('.label').find { it instanceof Label && it.text == 'Open PICO experiment.db' }
+            assert label.lookup('.text').text == 'Open PICO experiment.db'
+            javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(popup.scene.snapshot(null), null),
+                    'png', root.resolve('hcs-open-menu.png').toFile())
+            true
+        }
+    }
+    onFx { openMenu.hide() }
     def imageScale = { viewer ->
         def cal = viewer.imageData.server.pixelCalibration
         [cal.pixelWidthMicrons, cal.pixelHeightMicrons]
@@ -369,7 +398,7 @@ try {
     if (System.getenv('CI_HCS_PICO')) {
         def pico = Path.of(System.getenv('CI_HCS_PICO'))
         onFx {
-            assert gui.getMenu('Extensions>CI HCS', false).items*.text.any { it.contains('experiment file') }
+            assert gui.getMenu('Extensions>CI HCS', false).items*.text.contains('Open PICO experiment.db')
             assert gui.getMenu('Extensions>CI HCS OME-Zarr', false) == null
             addPlate.invoke(plates, readPlate.invoke(null, pico), true)
             def tree = plates.lookup('.tree-view') as TreeView

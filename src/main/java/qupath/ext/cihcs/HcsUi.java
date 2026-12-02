@@ -19,6 +19,8 @@ import javafx.scene.paint.Color;
 import javafx.stage.Window;
 
 final class HcsUi {
+    static final String OPEN_ZARR = "Open OME-Zarr";
+    static final String OPEN_PICO = "Open PICO experiment.db";
     static final ButtonType SAVE_STEP = new ButtonType("Save Step", ButtonBar.ButtonData.OK_DONE);
 
     static Node icon(String kind, int size) {
@@ -122,18 +124,18 @@ final class HcsUi {
         alert.show();
     }
 
-    static javafx.scene.control.SplitMenuButton plateChooser(String name, Window owner,
+    static javafx.scene.control.SplitMenuButton plateChooser(Window owner,
             java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen) {
-        var file = new javafx.scene.control.MenuItem("Open experiment file…", icon("open", 18));
+        var file = new javafx.scene.control.MenuItem(OPEN_PICO, icon("open", 18));
         var button = new javafx.scene.control.SplitMenuButton(file);
         file.setOnAction(event -> chooseExperiment(button.getScene() == null ? owner : button.getScene().getWindow(), root.get(), chosen));
-        button.setText(name);
+        button.setText(OPEN_ZARR);
         button.setGraphic(icon("open", 18));
         button.setMinWidth(Region.USE_PREF_SIZE);
-        button.setTooltip(new javafx.scene.control.Tooltip("Choose a plate folder, or use the arrow to open an experiment file."));
+        button.setTooltip(new javafx.scene.control.Tooltip("Choose an OME-Zarr folder or use the arrow to open a Pico experiment file."));
         button.setOnAction(event -> {
             var chooser = new javafx.stage.DirectoryChooser();
-            chooser.setTitle("Open HCS plate folder");
+            chooser.setTitle(OPEN_ZARR);
             var path = root.get();
             if (path != null && path.getParent() != null && java.nio.file.Files.isDirectory(path.getParent()))
                 chooser.setInitialDirectory(path.getParent().toFile());
@@ -146,7 +148,7 @@ final class HcsUi {
     static void chooseExperiment(Window owner, java.nio.file.Path root,
                                  java.util.function.Consumer<java.nio.file.Path> chosen) {
         var chooser = new javafx.stage.FileChooser();
-        chooser.setTitle("Open HCS experiment file");
+        chooser.setTitle(OPEN_PICO);
         chooser.getExtensionFilters().setAll(new javafx.stage.FileChooser.ExtensionFilter("Pico experiment files", "*.db"));
         if (root != null) {
             var initial = root.getParent();

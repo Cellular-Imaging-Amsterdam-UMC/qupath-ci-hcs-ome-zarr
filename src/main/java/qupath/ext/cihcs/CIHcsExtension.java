@@ -35,13 +35,13 @@ public final class CIHcsExtension implements QuPathExtension {
         });
         var menu = gui.getMenu("Extensions>" + NAME, true);
         menu.setGraphic(HcsUi.icon("plate", 18));
-        var open = new MenuItem("Open HCS plate…", HcsUi.icon("open", 18));
+        var open = new MenuItem(HcsUi.OPEN_ZARR, HcsUi.icon("open", 18));
         open.setOnAction(event -> {
             gui.showAnalysisPaneProperty().set(true);
             tabs.getSelectionModel().select(tab);
             browser.choosePlate();
         });
-        var experiment = new MenuItem("Open HCS experiment file…", HcsUi.icon("open", 18));
+        var experiment = new MenuItem(HcsUi.OPEN_PICO, HcsUi.icon("open", 18));
         experiment.setOnAction(event -> {
             gui.showAnalysisPaneProperty().set(true);
             tabs.getSelectionModel().select(tab);
