@@ -6,18 +6,22 @@ import javafx.concurrent.Task;
 import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Group;
 import javafx.scene.control.Button;
 import javafx.scene.control.ChoiceBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.ScrollEvent;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.transform.Scale;
 
 import java.io.IOException;
 import java.util.EnumMap;
@@ -27,6 +31,7 @@ import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 final class HcsPlateOverview extends VBox {
+    private static final double[] ZOOM_LEVELS = {1, 1.25, 1.5, 2, 2.5, 3, 4};
     private enum Mode {
         ALL("All fields"), ONE("One field per well");
         private final String label;
@@ -47,6 +52,11 @@ final class HcsPlateOverview extends VBox {
     private Task<Void> loading;
     private long generation;
     private boolean showing;
+    private int zoomLevel;
+    private final GridPane plateGrid;
+    private final ScrollPane scroll;
+    private final Scale plateScale = new Scale();
+    private final Label zoomLabel = new Label();
 
     HcsPlateOverview(HcsPlate plate, Executor executor, Consumer<HcsPlate.Well> openWell) {
         this.plate = plate;
@@ -59,17 +69,85 @@ final class HcsPlateOverview extends VBox {
         mode.setValue(HcsWellOverview.showAllByDefault(plate) ? Mode.ALL : Mode.ONE);
         mode.valueProperty().addListener((obs, previous, next) -> { if (showing) load(); });
 
-        var grid = grid(openWell);
-        var scroll = HcsUi.scroll(grid);
-        scroll.setFitToHeight(false);
+        plateGrid = grid(openWell);
+        plateGrid.setId("ci-hcs-overview-grid");
+        plateGrid.getTransforms().add(plateScale);
+        // Group includes its child's visual bounds in layout, so the scrollbars follow the scaled plate.
+        var centeredPlate = new StackPane(new Group(plateGrid));
+        scroll = HcsUi.scroll(centeredPlate);
+        scroll.setId("ci-hcs-overview-scroll");
+        scroll.setFitToHeight(true);
+        scroll.setMinSize(0, 0);
         VBox.setVgrow(scroll, Priority.ALWAYS);
+        plateGrid.layoutBoundsProperty().addListener(obs -> updateFit());
+        scroll.widthProperty().addListener(obs -> updateFit());
+        scroll.heightProperty().addListener(obs -> updateFit());
+        scroll.insetsProperty().addListener(obs -> updateFit());
+        scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
+            if (event.isControlDown() && event.getDeltaY() != 0) {
+                setZoom(zoomLevel + (event.getDeltaY() > 0 ? 1 : -1));
+                event.consume();
+            }
+        });
+
+        var zoomOut = new Button("−");
+        zoomOut.setId("ci-hcs-overview-zoom-out");
+        zoomOut.setAccessibleText("Zoom out");
+        zoomOut.setTooltip(new Tooltip("Zoom out"));
+        zoomOut.setOnAction(event -> setZoom(zoomLevel - 1));
+        var zoomIn = new Button("+");
+        zoomIn.setId("ci-hcs-overview-zoom-in");
+        zoomIn.setAccessibleText("Zoom in");
+        zoomIn.setTooltip(new Tooltip("Zoom in or Ctrl+scroll"));
+        zoomIn.setOnAction(event -> setZoom(zoomLevel + 1));
+        var fit = new Button("Fit plate");
+        fit.setId("ci-hcs-overview-fit");
+        fit.setOnAction(event -> setZoom(0));
+        zoomLabel.setAccessibleText("Zoom relative to the fitted plate");
+        zoomLabel.textProperty().addListener((obs, previous, next) -> {
+            zoomOut.setDisable(zoomLevel == 0);
+            zoomIn.setDisable(zoomLevel == ZOOM_LEVELS.length - 1);
+            fit.setDisable(zoomLevel == 0);
+        });
+        setZoom(0);
+        var zoom = new javafx.scene.layout.HBox(5, zoomOut, zoomLabel, zoomIn, fit);
+        zoom.setAlignment(Pos.CENTER_LEFT);
         progress.setId("ci-hcs-overview-progress");
         progress.setPrefWidth(126);
         status.setId("ci-hcs-overview-status");
-        var toolbar = new FlowPane(8, 6, mode, progress, status);
+        var toolbar = new FlowPane(8, 6, mode, zoom, progress, status);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.setPadding(new Insets(3, 5, 0, 5));
         getChildren().addAll(toolbar, scroll);
+    }
+
+    private void setZoom(int level) {
+        boolean wasFitted = zoomLevel == 0;
+        zoomLevel = Math.clamp(level, 0, ZOOM_LEVELS.length - 1);
+        boolean fitted = zoomLevel == 0;
+        var policy = fitted ? ScrollPane.ScrollBarPolicy.NEVER : ScrollPane.ScrollBarPolicy.AS_NEEDED;
+        scroll.setHbarPolicy(policy);
+        scroll.setVbarPolicy(policy);
+        if (wasFitted && !fitted) {
+            scroll.setHvalue(0.5);
+            scroll.setVvalue(0.5);
+        }
+        zoomLabel.setText(Math.round(ZOOM_LEVELS[zoomLevel] * 100) + "%");
+        updateFit();
+    }
+
+    private void updateFit() {
+        var bounds = plateGrid.getLayoutBounds();
+        var insets = scroll.getInsets();
+        // Keep the fit baseline stable when zooming changes scrollbar visibility.
+        // Leave a pixel on each edge for JavaFX's pixel snapping.
+        double width = scroll.getWidth() - insets.getLeft() - insets.getRight() - 2;
+        double height = scroll.getHeight() - insets.getTop() - insets.getBottom() - 2;
+        if (width <= 0 || height <= 0 || bounds.getWidth() <= 0 || bounds.getHeight() <= 0) return;
+        double fit = Math.min(width / bounds.getWidth(), height / bounds.getHeight());
+        double scale = fit * ZOOM_LEVELS[zoomLevel];
+        plateScale.setX(scale);
+        plateScale.setY(scale);
     }
 
     private GridPane grid(Consumer<HcsPlate.Well> openWell) {

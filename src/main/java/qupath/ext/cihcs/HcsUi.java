@@ -16,6 +16,7 @@ import javafx.scene.image.Image;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
 import javafx.scene.paint.Color;
+import javafx.stage.Screen;
 import javafx.stage.Window;
 
 final class HcsUi {
@@ -108,6 +109,26 @@ final class HcsUi {
             if (stream != null) stage.getIcons().add(new Image(stream));
         }
         return dialog;
+    }
+
+    static void sizeDialogToScreen(Dialog<?> dialog, Window owner, double preferredWidth, double preferredHeight) {
+        double centerX = owner.getX() + owner.getWidth() / 2;
+        double centerY = owner.getY() + owner.getHeight() / 2;
+        var screen = Screen.getScreensForRectangle(centerX, centerY, 1, 1).stream()
+                .findFirst().orElseGet(Screen::getPrimary);
+        var bounds = screen.getVisualBounds();
+        var pane = dialog.getDialogPane();
+        pane.setPrefSize(Math.min(preferredWidth, bounds.getWidth() - 24),
+                Math.min(preferredHeight, bounds.getHeight() - 48));
+        dialog.setOnShown(event -> {
+            var window = pane.getScene().getWindow();
+            double width = Math.min(window.getWidth(), bounds.getWidth());
+            double height = Math.min(window.getHeight(), bounds.getHeight());
+            window.setWidth(width);
+            window.setHeight(height);
+            window.setX(Math.clamp(centerX - width / 2, bounds.getMinX(), bounds.getMaxX() - width));
+            window.setY(Math.clamp(centerY - height / 2, bounds.getMinY(), bounds.getMaxY() - height));
+        });
     }
 
     static ScrollPane scroll(Node content) {

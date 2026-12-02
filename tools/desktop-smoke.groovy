@@ -107,6 +107,60 @@ try {
         }
         map
     }
+    def overviewGeometry = { map ->
+        def grid = map.scene.lookup('#ci-hcs-overview-grid')
+        def scroll = map.scene.lookup('#ci-hcs-overview-scroll')
+        def viewport = scroll.lookup('.viewport')
+        def plateBounds = grid.localToScene(grid.layoutBounds)
+        def viewBounds = viewport.localToScene(viewport.layoutBounds)
+        [grid: plateBounds, view: viewBounds, scale: grid.transforms.first().x,
+         fits: plateBounds.minX >= viewBounds.minX - 2 && plateBounds.maxX <= viewBounds.maxX + 2
+             && plateBounds.minY >= viewBounds.minY - 2 && plateBounds.maxY <= viewBounds.maxY + 2]
+    }
+    def checkOverviewZoom = { map, boolean dense ->
+        def initial = onFx {
+            def display = javafx.stage.Screen.getScreensForRectangle(
+                gui.stage.x + gui.stage.width / 2, gui.stage.y + gui.stage.height / 2, 1, 1)
+            def visual = (display.empty ? javafx.stage.Screen.primary : display.first()).visualBounds
+            assert map.x >= visual.minX - 1 && map.y >= visual.minY - 1
+            assert map.x + map.width <= visual.maxX + 1 && map.y + map.height <= visual.maxY + 1
+            assert map.width >= Math.min((dense ? 1160 : 970) * 1.4, visual.width - 24) - 3
+            assert map.height >= Math.min((dense ? 870 : 740) * 1.4, visual.height - 48) - 3
+            def size = overviewGeometry(map)
+            assert size.fits && size.scale > 0
+            [width: map.width, height: map.height, scale: size.scale]
+        }
+        onFx {
+            map.width = Math.min(650, initial.width * 0.8)
+            map.height = Math.min(500, initial.height * 0.8)
+        }
+        def shrunk = waitFor('plate fits smaller window') {
+            onFx {
+                def geometry = overviewGeometry(map)
+                geometry.fits && geometry.scale < initial.scale ? geometry : null
+            }
+        }
+        onFx { 3.times { map.scene.lookup('#ci-hcs-overview-zoom-in').fire() } }
+        waitFor('zoom shows a larger plate') {
+            onFx {
+                def geometry = overviewGeometry(map)
+                geometry.scale > shrunk.scale * 1.9 && !geometry.fits
+            }
+        }
+        onFx {
+            map.scene.lookup('#ci-hcs-overview-zoom-out').fire()
+            assert overviewGeometry(map).scale < shrunk.scale * 1.9
+            map.scene.lookup('#ci-hcs-overview-fit').fire()
+            map.width = initial.width
+            map.height = initial.height
+        }
+        waitFor('Fit plate restores the complete plate') {
+            onFx {
+                def geometry = overviewGeometry(map)
+                geometry.fits && geometry.scale > shrunk.scale
+            }
+        }
+    }
     def imageScale = { viewer ->
         def cal = viewer.imageData.server.pixelCalibration
         [cal.pixelWidthMicrons, cal.pixelHeightMicrons]
@@ -145,6 +199,7 @@ try {
         tree.selectionModel.select(row.children.first())
     }
     def trialOverview = openOverview('One field per well', 24)
+    checkOverviewZoom(trialOverview, false)
     onFx {
         def hits = trialOverview.scene.root.lookupAll('.ci-hcs-overview-well').findAll { !it.disabled }
         assert hits.size() == 24
@@ -449,6 +504,7 @@ try {
             tree.selectionModel.select(row.children.first())
         }
         def picoOverview = openOverview('All fields', 2)
+        checkOverviewZoom(picoOverview, true)
         onFx {
             def second = picoOverview.scene.root.lookupAll('.ci-hcs-overview-well').find { it.accessibleText == 'A01' }
             assert second.graphic.children.find { it instanceof ImageView }.image.width > 0

@@ -557,7 +557,7 @@ final class PlateBrowser extends VBox {
         VBox.setVgrow(tabs, Priority.ALWAYS);
         dialog.getDialogPane().setContent(body);
         boolean dense = plate.columns().size() > 12;
-        dialog.getDialogPane().setPrefSize(dense ? 1160 : 970, dense ? 870 : 740);
+        HcsUi.sizeDialogToScreen(dialog, gui.getStage(), (dense ? 1160 : 970) * 1.4, (dense ? 870 : 740) * 1.4);
         dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
         dialog.show();
     }
