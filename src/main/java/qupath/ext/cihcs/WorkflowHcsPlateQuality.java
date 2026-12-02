@@ -24,7 +24,8 @@ import java.util.function.BooleanSupplier;
 public final class WorkflowHcsPlateQuality {
     public static JsonObject configure(QuPathGUI gui, Window owner, ImageData<BufferedImage> image, JsonObject settings) {
         var dialog = HcsUi.<JsonObject>dialog(owner, "HCS Plate Quality");
-        var description = new Label("Connect Images for raw QC and Annotations & detections to include object counts and cell areas.");
+        var description = new Label("Checks all fields on each connected plate. Unreadable fields are skipped and listed in Results. "
+                + "The plots use the routed fields. Connect Annotations & detections to include object counts and cell areas.");
         description.setWrapText(true);
         var patch = new ComboBox<Integer>();
         patch.getItems().setAll(32, 48, 64);
@@ -53,7 +54,9 @@ public final class WorkflowHcsPlateQuality {
         int patch = patchSize(settings);
         var report = HcsQuality.entries(inputs, objectIds, patch, cancelled, progress);
         HcsQualityReport.write(report, output, patch);
-        return List.copyOf(inputs);
+        var readable = new HashSet<String>();
+        report.fields().forEach(field -> readable.add(field.imageId()));
+        return inputs.stream().filter(entry -> HcsQuality.plateField(entry) == null || readable.contains(entry.getID())).toList();
     }
 
     public static void showResults(QuPathGUI gui, Window owner, Path report) {

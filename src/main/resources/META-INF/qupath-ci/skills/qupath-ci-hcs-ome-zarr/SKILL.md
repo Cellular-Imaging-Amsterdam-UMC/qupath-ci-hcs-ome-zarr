@@ -11,7 +11,9 @@ The settings object has `platePath` containing the local directory path and `wel
 
 The optional imageType setting uses a QuPath ImageType enum name, such as FLUORESCENCE or OTHER. A saved workflow supplies that type to new project images. The reader prioritizes valid OME-XML metadata, then a confirmed local per-plate XY calibration, then OME-NGFF calibration.
 
-The optional boolean importCells defaults to false. With CI Workflow 0.1.5 or newer, enable it to import native QuPath cells from the three label masks over all Z/T planes. Connect OBJECTS to Measure Objects or another object input. IMAGES still forwards every selected field. The run writes cell-import.json with counts and fields missing labels.
+The optional boolean importCells defaults to false. With CI Workflow 0.1.5 or newer, enable it to import native QuPath cells from the three label masks over all Z/T planes. Connect OBJECTS to Measure Objects or another object input. Successfully checked empty masks also supply object coverage. IMAGES still forwards every selected field. The run writes cell-import.json with counts and fields missing labels.
+
+Use `HCS_PLATE_QUALITY` with IMAGES for raw QC and OBJECTS for object metrics. It checks all acquired fields on each connected plate for unreadable data and measures the readable fields routed to the step. Results lists skipped fields and explains each metric. Valid empty cell masks contribute zero to cell counts when object QC is included.
 
 ImageXpress Pico sources accept the experiment folder, experiment.db or a companion images-N.db path, with all referenced files kept together. The adapter opens selected fields directly. Pico sources can provide IMAGES without segmentation labels.
 \nUse HCS_PLATE_QUALITY for sampled raw image QC and a plate overview report. Connect IMAGES to inspect raw data. Connect OBJECTS to include coverage for object QC on those fields. This step forwards images and writes plate-quality.html with CSV tables. Use Results to inspect plots and text.\n

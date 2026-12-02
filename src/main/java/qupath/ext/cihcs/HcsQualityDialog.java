@@ -23,7 +23,8 @@ final class HcsQualityDialog {
         var objects = new CheckBox("Include saved project objects");
         objects.setDisable(saved.isEmpty());
         objects.setSelected(!saved.isEmpty());
-        var note = new Label("Checks all acquired wells in " + plate.name() + ".");
+        var note = new Label("Checks all acquired wells in " + plate.name()
+                + ", including every stored image and label level. Unreadable fields are skipped and listed in Results.");
         note.setWrapText(true);
         var progress = new ProgressBar(0);
         progress.setMaxWidth(Double.MAX_VALUE);

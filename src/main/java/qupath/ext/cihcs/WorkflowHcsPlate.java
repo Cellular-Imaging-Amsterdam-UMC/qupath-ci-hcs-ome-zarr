@@ -35,7 +35,7 @@ public final class WorkflowHcsPlate {
         return runSource(gui, project, settings, output, null, cancelled, progress).get("IMAGES");
     }
 
-    /** Return the selected fields and the subset supplying imported or previously imported QuPath cells. */
+    /** Return the selected fields and the subset checked for native QuPath cells, including empty masks. */
     public static Map<String, List<ProjectImageEntry<BufferedImage>>> runSource(
             QuPathGUI gui, Project<BufferedImage> project, JsonObject settings, Path output, String stepId,
             BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {

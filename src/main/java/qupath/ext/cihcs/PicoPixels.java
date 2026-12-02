@@ -17,15 +17,18 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 
 /** Reads cropped fields from the indexed tiles of a Pico well mosaic. */
 final class PicoPixels implements HcsPixels {
     private record Plane(int time, int channel, int level) {}
     private record Tile(int x, int y, int z, int width, int height, int depth, long offset) {}
+    private record UnreadableTile(Plane plane, Tile tile) {}
 
     private final PicoPlate plate;
     private final int fieldId;
     private final Map<Plane, List<Tile>> tiles = new HashMap<>();
+    private final List<UnreadableTile> unreadableTiles = new ArrayList<>();
     private final List<Resolution> resolutions;
     private final List<Integer> nativeLevels;
     private final Map<Path, FileChannel> stores = new ConcurrentHashMap<>();
@@ -68,13 +71,17 @@ final class PicoPixels implements HcsPixels {
                                     || (bytes != 0 && bytes != sampleBytes))
                                 throw new IOException("Unsupported Pico tile dimensions or pixel type.");
                             long length = Math.multiplyExact(Math.multiplyExact((long) w * h, tileDepth), sampleBytes);
-                            if (offset < 0 || offset > storeSize || length > storeSize - offset) continue;
+                            var key = new Plane(t, c, level);
+                            var tile = new Tile(x, y, tileZ, w, h, tileDepth, offset);
+                            if (offset < 0 || offset > storeSize || length > storeSize - offset) {
+                                unreadableTiles.add(new UnreadableTile(key, tile));
+                                continue;
+                            }
                             bytes = sampleBytes;
                             storedBits = Math.max(storedBits, bits);
                             planes = Math.max(planes, Math.addExact(tileZ, tileDepth));
                             levels.add(level);
-                            tiles.computeIfAbsent(new Plane(t, c, level), ignored -> new ArrayList<>())
-                                    .add(new Tile(x, y, tileZ, w, h, tileDepth, offset));
+                            tiles.computeIfAbsent(key, ignored -> new ArrayList<>()).add(tile);
                         }
                     }
                 }
@@ -121,6 +128,38 @@ final class PicoPixels implements HcsPixels {
 
     @Override public Object read(int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {
         return readField(fieldId, level, t, c, z, y, x, height, width);
+    }
+
+    void validate(BooleanSupplier cancelled) throws IOException {
+        for (var missing : unreadableTiles) {
+            HcsIntegrity.check(cancelled);
+            var plane = missing.plane();
+            var tile = missing.tile();
+            var acquisition = plate.acquisition();
+            int scale = 1 << plane.level();
+            int left = fieldId % acquisition.sitesX() * acquisition.width() / scale;
+            int top = fieldId / acquisition.sitesX() * acquisition.height() / scale;
+            if (left < (long) tile.x() + tile.width() && (long) left + Math.ceilDiv(acquisition.width(), scale) > tile.x()
+                    && top < (long) tile.y() + tile.height() && (long) top + Math.ceilDiv(acquisition.height(), scale) > tile.y())
+                throw new IOException("Pico level " + plane.level() + " · channel " + (plane.channel() + 1)
+                        + " · Z " + tile.z() + " · T " + plane.time() + " · indexed tile is outside the image store.");
+        }
+        int block = 512;
+        for (int level = 0; level < resolutions.size(); level++) {
+            var resolution = resolutions.get(level);
+            int width = resolution.width(), height = resolution.height();
+            for (int t = 0; t < size("t"); t++) for (int c = 0; c < size("c"); c++) for (int z = 0; z < depth; z++) {
+                for (int y = 0; y < height; y += block) for (int x = 0; x < width; x += block) {
+                    HcsIntegrity.check(cancelled);
+                    try {
+                        readField(fieldId, level, t, c, z, y, x, Math.min(height - y, block), Math.min(width - x, block));
+                    } catch (IOException error) {
+                        throw new IOException("Pico level " + nativeLevels.get(level) + " · channel " + (c + 1)
+                                + " · Z " + z + " · T " + t + " · x " + x + ", y " + y + " · " + error.getMessage(), error);
+                    }
+                }
+            }
+        }
     }
 
     int[] readField(int field, int level, int t, int c, int z, int y, int x, int height, int width) throws IOException {

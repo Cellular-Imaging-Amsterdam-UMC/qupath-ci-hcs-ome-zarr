@@ -18,7 +18,7 @@ Open the folder containing the experiment data, the SQLite index **experiment.db
 
 Install CI Workflow 0.1.6 or newer and add the **HCS Plate** source step. Open its settings, choose the plate and select wells on the plate map or in the well list. Use **Assign content** to label wells. Connect the **Images** output to an image input on the next step. For a plate-only workflow, remove the default **Project images** source and connect the plate directly. The first selected field can preview downstream settings before the workflow runs. The step also saves the image type for newly registered fields.
 
-Each selected well forwards all its fields. With CI Workflow 0.1.5 or newer, **Import QuPath cells** reads the cell, nucleus and cytoplasm masks for each selected field and saves native QuPath cells on the available Z/T planes. **Objects** forwards the fields with imported cells. Fields missing labels remain available through **Images** and appear in the cell import report. QuPath saves their well and content codes in project image metadata. The run folder contains both CSV representations of the assignment. Start the workflow from the QuPath dialog after reviewing the selection.
+Each selected well forwards all its fields. With CI Workflow 0.1.5 or newer, **Import QuPath cells** reads the cell, nucleus and cytoplasm masks for each selected field and saves native QuPath cells on the available Z/T planes. **Objects** forwards successfully checked fields, including fields with valid empty masks. Fields missing labels remain available through **Images** and appear in the cell import report. QuPath saves their well and content codes in project image metadata. The run folder contains both CSV representations of the assignment. Start the workflow from the QuPath dialog after reviewing the selection.
 
 ### CSV templates
 
@@ -34,7 +34,9 @@ Use `+E` to select a captured well marked empty, or `-C1` or `-CTL` to record co
 
 ## HCS Plate Quality
 
-Open **Extensions → CI HCS → HCS Plate Quality…** for all acquired wells in the open plate. Choose whether to include saved project objects. In CI Workflow, add **HCS Plate Quality** and connect **Images** for raw QC. The **Annotations & detections** connection supplies coverage for object QC, including cell counts and median cell area. The report uses only object-linked fields for those measurements and records uncovered fields separately.
+Open **Extensions → CI HCS → HCS Plate Quality…** for all acquired wells in the open plate. Choose whether to include saved project objects. In CI Workflow, add **HCS Plate Quality** and connect **Images** for raw QC. The **Annotations & detections** connection supplies coverage for cell counts and median cell area. The workflow report measures routed fields only and counts valid empty cell masks as zero when object QC is enabled.
+
+Both entry points check every acquired field on each connected plate. OME-Zarr validation decodes stored image and label chunks at all declared pyramid levels. Pico validation reads the full field at every available pyramid level, channel and Z/T plane. Unreadable HCS fields are excluded from the metrics and the step’s **Images** output. The top of **Results** lists each skipped field with its error. The report explains each metric, including how field values are combined into wells and how spatial gradients are calculated.
 
 Use **Results** for the well heatmap, row and column plots and a text summary of spatial gradients, edge differences and variation. The report folder includes field, well and gradient CSV tables. Image focus and clipping checks draw on [Bray et al.](https://doi.org/10.1177/1087057111420292). Spatial summaries follow the motivation of [Identification and correction of spatial bias in HTS](https://www.nature.com/articles/s41598-017-11940-4).
 

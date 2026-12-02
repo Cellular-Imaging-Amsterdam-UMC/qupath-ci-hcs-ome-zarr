@@ -10,34 +10,75 @@ a{color:#8ce5ce;margin-right:12px} .panel{border:1px solid #415653;background:#2
 table{border-collapse:separate;border-spacing:3px;font-size:12px}th{font-weight:600}.well{min-width:31px;height:29px;font-size:10px;border-radius:3px;text-align:center;background:#394747}
 .heatmap{overflow:auto}.plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:16px}
 .plot svg{width:100%;height:auto;color:#d9eae5}.plot text{fill:currentColor;font:12px system-ui}
-pre{white-space:pre-wrap;font:inherit}.muted{color:#c3d6d1}summary{cursor:pointer}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.muted{color:#c3d6d1}summary{cursor:pointer}
+dl{line-height:1.55}dt{font-weight:600;margin-top:12px}dd{margin:2px 0 0}
 </style>
 <body>
 <header><h1>HCS Plate Quality</h1><nav><a href="fields.csv">Field CSV</a><a href="wells.csv">Well CSV</a><a href="gradients.csv">Gradient CSV</a></nav></header>
 <p id="coverage"></p>
+<section class="panel"><h2>Plate data validation</h2><p id="validation"></p>
+<details id="omissions" open><summary>Skipped fields and validation notes</summary><pre></pre></details></section>
 <div class="controls"><label>Plate <select id="plate"></select></label><label>Metric <select id="metric"></select></label></div>
-<section class="panel"><h2>Well heatmap</h2><p id="stat" class="muted"></p><div id="map" class="heatmap"></div></section>
+<section class="panel"><h2>Well heatmap</h2><p id="metric-description"></p><p id="stat" class="muted"></p><div id="map" class="heatmap"></div></section>
 <div class="plots"><section class="panel plot"><h2>Mean by row</h2><div id="rows"></div></section>
 <section class="panel plot"><h2>Mean by column</h2><div id="columns"></div></section></div>
-<section class="panel"><h2>Spatial quality summary</h2><p id="gradient"></p><small>Slopes are in metric units per row or column. Perimeter wells use the physical plate border. Values use observed wells only. A gradient can reflect the experimental layout as well as an acquisition effect.</small></section>
-<section class="panel"><h2>Measurement notes</h2><p>Raw metrics use up to nine %%PATCH%% × %%PATCH%% patches at full resolution on each field’s default Z/T plane. Focus is normalized Laplacian variance and is best compared within a channel and acquisition. Saturation uses the declared bit depth or integer pixel ceiling. Well values are medians across fields except for the sum of cells. Cells are native QuPath cell objects. Other detections and annotations are counted separately. Missing object coverage remains blank in the reports.</p>
-<details id="omissions"><summary>Fields omitted</summary><pre></pre></details></section>
+<section class="panel"><h2>Spatial quality summary</h2><div id="gradient"></div>
+<dl>
+<dt>Row and column slopes</dt><dd>Separate straight-line fits to the individual well values using their physical row or column indices. Each slope is the change in metric units per row or column. Positive slopes increase toward higher indices. The line charts show the mean of the available well values at each row or column.</dd>
+<dt>Pearson r</dt><dd>Strength and direction of the linear association between well values and their row or column index. Values near +1 or −1 indicate a stronger trend. A value near 0 indicates little linear association. A constant coordinate or metric leaves r undefined.</dd>
+<dt>Edge minus interior</dt><dd>Median at the physical plate perimeter minus the interior median, in the selected metric’s units. Both groups must contain a well with a value.</dd>
+<dt>Coefficient of variation (CV)</dt><dd>Sample standard deviation across well values divided by the absolute mean, multiplied by 100. It measures relative spread and is undefined when the mean is zero.</dd>
+<dt>All sampled wells and CTL wells</dt><dd>All sampled wells include every well with a value for the metric. A separate control fit is shown for a proper subset with at least three eligible wells marked CTL. A spatial trend can reflect experimental layout, acquisition or sample quality.</dd>
+</dl></section>
+<section class="panel"><h2>How metrics are calculated</h2>
+<p>QC samples up to nine %%PATCH%% × %%PATCH%% patches on each field’s default Z/T plane at full resolution. The integrity check reads across the plate’s available image and label data separately. Well values are medians of available field values, except for the total cell count. Blank wells or values have no measurement. A valid empty cell mask has a cell count of zero in object QC and has no cell area.</p>
+<dl id="metric-guide"></dl></section>
 <script id="data" type="application/json">%%REPORT%%</script>
 <script>
 const report=JSON.parse(document.getElementById('data').textContent);
 const byId=id=>document.getElementById(id);
 const plate=byId('plate'), metric=byId('metric');
-const plateNames=new Map(report.wells.map(w=>[w.position.source,w.position.plate]));
+const validations=report.validations||[];
+const plateNames=new Map(validations.map(v=>[v.source,v.plate]));
+for(const w of report.wells)plateNames.set(w.position.source,w.position.plate);
 const format=value=>value==null?'—':Number(value).toLocaleString(undefined,{maximumSignificantDigits:4});
+const definitions={
+ 'mean intensity':'Arithmetic mean of the finite raw pixel intensities pooled across the sampled patches, in the channel’s stored intensity units.',
+ 'intensity SD':'Population standard deviation of the finite raw pixels across all sampled patches, in intensity units. Higher values indicate greater intensity variation, which may arise from contrast, structures or noise.',
+ 'focus score':'Variance of the four-neighbour Laplacian divided by pixel intensity variance. This unitless score measures fine-scale detail. Higher values often indicate sharper images, but noise or texture can raise the score. Compare within the same channel and acquisition. Uniform fields have no score.',
+ 'saturated (%)':'Percentage of finite sampled pixels at or above the saturation ceiling. The ceiling uses the declared significant bit depth when available, otherwise the maximum integer pixel value. Floating-point images without a known ceiling leave this value blank.',
+ 'field left-right (%)':'Right-edge patch mean minus left-edge patch mean, divided by the absolute mean intensity of all sampled pixels, multiplied by 100. Positive means brighter on the right. The metric requires both edges and a nonzero mean.',
+ 'field top-bottom (%)':'Bottom-edge patch mean minus top-edge patch mean, divided by the absolute mean intensity of all sampled pixels, multiplied by 100. Positive means brighter at the bottom. The metric requires both edges and a nonzero mean.',
+ 'Cells':'Number of native QuPath cell objects in the field across its saved hierarchy. A field with confirmed empty cell coverage contributes zero.',
+ 'Cells / measured field':'Median of the cell counts for fields with object coverage in the well, including confirmed zeros. This summarizes a typical measured field.',
+ 'Cells in measured fields':'Sum of the cell counts over fields with object coverage in the well. Compare totals with field coverage in mind.',
+ 'Other detections':'Count of QuPath detection objects other than cells, such as imported spots. The heatmap uses the median field count per well.',
+ 'Annotations':'Count of QuPath annotation objects in the saved hierarchy. The heatmap uses the median field count per well.',
+ 'Median cell area (µm²)':'Median area of the full cell ROI in a field, using calibrated pixel width × height. The heatmap shows the median of those field medians. Empty fields have no area value.',
+ 'Median cell area (px²)':'Median area of the full cell ROI in square pixels when no micrometre calibration is available. The heatmap shows the median of those field medians. Empty fields have no area value.'
+};
+for(const [name,description] of Object.entries(definitions)){
+ const term=document.createElement('dt'), explanation=document.createElement('dd');
+ term.textContent=name;explanation.textContent=description;byId('metric-guide').append(term,explanation);
+}
+function describe(key){if(definitions[key])return definitions[key];return Object.entries(definitions).find(([name])=>key.startsWith('Ch ')&&key.endsWith(' '+name))?.[1]||'';}
 function option(select,key,title){const el=document.createElement('option');el.value=key;el.textContent=title;select.append(el);}
 for(const [id,title] of plateNames)option(plate,id,title);
 function current(){return report.wells.filter(w=>w.position.source===plate.value);}
-function configure(){metric.replaceChildren();const metrics=[...new Set(current().flatMap(w=>Object.keys(w.metrics)))];for(const key of metrics)option(metric,key,key);if(metrics.includes('Cells / measured field'))metric.value='Cells / measured field';draw();}
+function configure(){metric.replaceChildren();const metrics=[...new Set(current().flatMap(w=>Object.keys(w.metrics)))];for(const key of metrics)option(metric,key,key);metric.disabled=!metrics.length;if(metrics.includes('Cells / measured field'))metric.value='Cells / measured field';draw();}
 function draw(){
- const wells=current(), key=metric.value, p=wells[0].position, observed=wells.filter(w=>Number.isFinite(w.metrics[key]));
- const values=observed.map(w=>w.metrics[key]); const lo=Math.min(...values), hi=Math.max(...values);
+ const wells=current(), key=metric.value, observed=wells.filter(w=>Number.isFinite(w.metrics[key]));
  const fields=report.fields.filter(f=>f.position.source===plate.value);
  byId('coverage').textContent=wells.length+' measured wells · '+fields.length+' fields · '+fields.filter(f=>f.objectCoverage).length+' fields with object coverage';
+ const validation=validations.find(v=>v.source===plate.value);
+ byId('validation').textContent=validation ? validation.checkedFields+' fields checked across the plate · '+validation.skippedFields+' unreadable or damaged fields skipped. Heatmaps and gradients use only readable fields in the current selection.' : 'No plate validation data available.';
+ byId('metric-description').textContent=describe(key);
+ byId('map').replaceChildren();byId('gradient').replaceChildren();
+ const values=observed.map(w=>w.metrics[key]); const lo=Math.min(...values), hi=Math.max(...values);
+ byId('stat').textContent=values.length?'Range '+format(lo)+' to '+format(hi)+' · '+values.length+' wells with values':'No values for this metric.';
+ plot('rows',observed,key,'row');plot('columns',observed,key,'column');
+ if(!values.length)return;
+ const p=wells[0].position;
  const positions=new Map(observed.map(w=>[w.position.row+','+w.position.column,w]));
  const table=document.createElement('table');
  const th=(tr,value)=>{const el=document.createElement('th');el.textContent=value;tr.append(el);};
@@ -54,14 +95,11 @@ function draw(){
   }
  }
  byId('map').replaceChildren(table);
- byId('stat').textContent=values.length?'Range '+format(lo)+' to '+format(hi)+' · '+values.length+' wells with values':'No values for this metric.';
- plot('rows',observed,key,'row');plot('columns',observed,key,'column');
  const summaries=report.gradients.filter(g=>g.source===p.source&&g.metric===key);
- byId('gradient').replaceChildren();
  if(!summaries.length)byId('gradient').textContent='At least three measured wells are needed for a spatial summary.';
  for(const g of summaries){
   const para=document.createElement('p');
-  para.textContent=g.scope+' · Row slope '+format(g.rowSlope)+' (r '+format(g.rowR)+') · Column slope '+format(g.columnSlope)+' (r '+format(g.columnR)+') · Edge minus interior '+format(g.edgeDifference)+' · CV '+format(g.cvPercent)+'%';
+  para.textContent=g.scope+' · Row slope '+format(g.rowSlope)+' (r '+format(g.rowR)+') · Column slope '+format(g.columnSlope)+' (r '+format(g.columnR)+') · Edge minus interior '+format(g.edgeDifference)+' · CV '+format(g.cvPercent)+(g.cvPercent==null?'':'%');
   byId('gradient').append(para);
  }
 }

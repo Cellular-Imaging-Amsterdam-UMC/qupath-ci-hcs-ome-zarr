@@ -1,6 +1,6 @@
 package qupath.ext.cihcs;
 
-import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageServerBuilder.DefaultImageServerBuilder;
 import qupath.lib.objects.PathObject;
 import qupath.lib.objects.hierarchy.PathObjectHierarchy;
 import qupath.lib.projects.ProjectImageEntry;
@@ -8,6 +8,7 @@ import qupath.lib.projects.ProjectImageEntry;
 import java.awt.image.BufferedImage;
 import java.awt.image.Raster;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -15,63 +16,159 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.ToIntFunction;
 
 final class HcsQuality {
     record Position(String source, String plate, String well, int row, int column, int rows, int columns) {}
-    record Field(Position position, String field, String content, boolean objectCoverage, Map<String, Double> metrics) {}
+    record Field(Position position, String field, String imageId, String content, boolean objectCoverage,
+                 Map<String, Double> metrics) {}
     record Well(Position position, int fields, int objectFields, String content, Map<String, Double> metrics) {}
     record Gradient(String source, String plate, String scope, String metric, int wells, Double rowSlope,
                     Double columnSlope, Double rowR, Double columnR, Double edgeDifference, Double cvPercent) {}
-    record Report(List<Field> fields, List<Well> wells, List<Gradient> gradients, List<String> omissions) {}
+    record Validation(String source, String plate, int checkedFields, int skippedFields) {}
+    record Report(List<Field> fields, List<Well> wells, List<Gradient> gradients, List<String> omissions,
+                  List<Validation> validations) {}
+    private record Outcome(Field sample, String skipped, String warning) {}
 
     static Report plate(HcsPlate plate, Map<String, ProjectImageEntry<BufferedImage>> savedObjects, int patch,
-                        BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws IOException {
-        var fields = new ArrayList<HcsPlate.Field>();
-        for (var well : plate.wells().values()) fields.addAll(plate.fields(well));
+                        BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
         var samples = new ArrayList<Field>();
         var missing = new ArrayList<String>();
-        for (int i = 0; i < fields.size(); i++) {
-            check(cancelled);
-            var field = fields.get(i);
-            var entry = savedObjects.get(field.path());
-            try (var server = new HcsImageServer(plate, field)) {
-                var hierarchy = entry == null ? null : entry.readHierarchy();
-                boolean hasObjects = hierarchy != null && !hierarchy.isEmpty();
-                samples.add(measure(server, position(plate, field.well()), field.id(), content(entry),
-                        hasObjects ? hierarchy : null, patch, cancelled));
-            } catch (IOException error) {
-                missing.add(field.label(plate) + " · " + error.getMessage());
-            }
-            progress.accept((i + 1.0) / fields.size(), field.label(plate));
-        }
-        return aggregate(samples, missing);
+        var validation = scan(plate, savedObjects, Set.of(), true, patch, cancelled, progress, samples, missing);
+        return aggregate(samples, missing, List.of(validation));
     }
 
     static Report entries(List<ProjectImageEntry<BufferedImage>> entries, Set<String> objectIds, int patch,
                           BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
-        var samples = new ArrayList<Field>();
+        var inputs = new LinkedHashMap<Path, Map<String, ProjectImageEntry<BufferedImage>>>();
         var missing = new ArrayList<String>();
-        for (int i = 0; i < entries.size(); i++) {
+        for (var entry : entries) {
             check(cancelled);
-            var entry = entries.get(i);
-            ImageData<BufferedImage> data = entry.readImageData();
-            try (var server = data.getServer()) {
-                if (server instanceof HcsImageServer hcs) {
-                    var hierarchy = objectIds.contains(entry.getID()) ? data.getHierarchy() : null;
-                    samples.add(measure(hcs, position(hcs.plate(), hcs.field().well()), hcs.field().id(),
-                            content(entry), hierarchy, patch, cancelled));
-                } else {
-                    missing.add(entry.getImageName() + " · no HCS plate position");
-                }
-            } catch (IOException error) {
-                missing.add(entry.getImageName() + " · " + error.getMessage());
+            var builder = plateField(entry);
+            if (builder != null) {
+                var fields = inputs.computeIfAbsent(HcsServerBuilder.root(builder.getURI()), key -> new LinkedHashMap<>());
+                fields.merge(builder.getArgs()[1], entry, (first, next) -> objectIds.contains(next.getID()) ? next : first);
+            } else {
+                missing.add(entry.getImageName() + " · no HCS plate position");
             }
-            progress.accept((i + 1.0) / entries.size(), entry.getImageName());
         }
-        return aggregate(samples, missing);
+        var samples = new ArrayList<Field>();
+        var validations = new ArrayList<Validation>();
+        int index = 0;
+        for (var input : inputs.entrySet()) {
+            check(cancelled);
+            final int offset = index++;
+            HcsPlate plate;
+            try {
+                plate = HcsPlate.open(input.getKey());
+            } catch (IOException error) {
+                missing.add(input.getKey() + " · could not open plate · " + HcsIntegrity.message(error));
+                continue;
+            }
+            validations.add(scan(plate, input.getValue(), objectIds, false, patch, cancelled,
+                    (fraction, message) -> progress.accept((offset + fraction) / inputs.size(), message), samples, missing));
+        }
+        progress.accept(1.0, "Plate validation complete");
+        return aggregate(samples, missing, validations);
+    }
+
+    static DefaultImageServerBuilder<?> plateField(ProjectImageEntry<BufferedImage> entry) {
+        if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder
+                && builder.getURI() != null && "file".equalsIgnoreCase(builder.getURI().getScheme())
+                && builder.getArgs() != null && builder.getArgs().length == 2
+                && HcsServerBuilder.FIELD_ARG.equals(builder.getArgs()[0])) return builder;
+        return null;
+    }
+
+    private static Validation scan(HcsPlate plate, Map<String, ProjectImageEntry<BufferedImage>> entries,
+                                   Set<String> objectIds, boolean all, int patch, BooleanSupplier cancelled,
+                                   BiConsumer<Double, String> progress, List<Field> samples, List<String> missing) throws Exception {
+        var fields = new ArrayList<HcsPlate.Field>();
+        for (var well : plate.wells().values()) {
+            check(cancelled);
+            try {
+                fields.addAll(plate.fields(well));
+            } catch (IOException error) {
+                missing.add(plate.name() + " / " + well.id() + " · could not enumerate fields · " + HcsIntegrity.message(error));
+            }
+        }
+        if (!all) {
+            var available = fields.stream().map(HcsPlate.Field::path).collect(java.util.stream.Collectors.toSet());
+            entries.keySet().stream().filter(path -> !available.contains(path))
+                    .forEach(path -> missing.add(plate.name() + " / " + path + " · field could not be enumerated"));
+        }
+        int skipped = 0;
+        int workers = Math.clamp(Runtime.getRuntime().availableProcessors(), 1, 4);
+        try (var executor = Executors.newFixedThreadPool(workers)) {
+            var jobs = new ArrayList<Future<Outcome>>(fields.size());
+            BooleanSupplier stopped = () -> cancelled.getAsBoolean() || Thread.currentThread().isInterrupted();
+            try {
+                for (var field : fields) {
+                    check(cancelled);
+                    var entry = entries.get(field.path());
+                    boolean readObjects = all ? !entries.isEmpty() : entry != null && objectIds.contains(entry.getID());
+                    jobs.add(executor.submit(() -> inspect(plate, field, entry, all || entry != null,
+                            readObjects, all, patch, stopped)));
+                }
+                for (int i = 0; i < jobs.size(); i++) {
+                    check(cancelled);
+                    var outcome = jobs.get(i).get();
+                    if (outcome.sample() != null) samples.add(outcome.sample());
+                    if (outcome.warning() != null) missing.add(outcome.warning());
+                    if (outcome.skipped() != null) {
+                        skipped++;
+                        missing.add(outcome.skipped());
+                    }
+                    progress.accept((i + 1.0) / jobs.size(), "Checking " + fields.get(i).label(plate));
+                }
+            } catch (ExecutionException error) {
+                if (error.getCause() instanceof CancellationException stoppedRun) throw stoppedRun;
+                throw error;
+            } finally {
+                executor.shutdownNow();
+            }
+        }
+        return new Validation(plate.root().toUri().toASCIIString(), plate.name(), fields.size(), skipped);
+    }
+
+    private static Outcome inspect(HcsPlate plate, HcsPlate.Field field, ProjectImageEntry<BufferedImage> entry,
+                                   boolean measureField, boolean readObjects, boolean savedMode, int patch,
+                                   BooleanSupplier cancelled) {
+        check(cancelled);
+        var label = field.label(plate);
+        String warning = null;
+        try {
+            if (plate.pico() == null) HcsIntegrity.validateZarr(plate, field, cancelled);
+            try (var server = new HcsImageServer(plate, field)) {
+                if (server.pixels() instanceof PicoPixels pico) pico.validate(cancelled);
+                if (!measureField) return new Outcome(null, null, null);
+                PathObjectHierarchy hierarchy = null;
+                if (readObjects) {
+                    try {
+                        hierarchy = entry == null ? null : entry.readHierarchy();
+                        if (savedMode && (hierarchy == null || hierarchy.isEmpty()))
+                            hierarchy = HcsLabels.hasEmptyCellMask(server, cancelled) ? new PathObjectHierarchy() : null;
+                    } catch (CancellationException error) {
+                        throw error;
+                    } catch (IOException | RuntimeException error) {
+                        hierarchy = null;
+                        warning = label + " · object data unavailable · " + HcsIntegrity.message(error);
+                    }
+                }
+                return new Outcome(measure(server, position(plate, field.well()), field.id(),
+                        entry == null ? null : entry.getID(), content(entry),
+                        hierarchy, patch, cancelled), null, warning);
+            }
+        } catch (CancellationException error) {
+            throw error;
+        } catch (IOException | RuntimeException error) {
+            return new Outcome(null, label + " · " + HcsIntegrity.message(error), null);
+        }
     }
 
     private static String content(ProjectImageEntry<BufferedImage> entry) {
@@ -84,7 +181,7 @@ final class HcsQuality {
                 plate.rows().size(), plate.columns().size());
     }
 
-    private static Field measure(HcsImageServer server, Position position, String field, String content,
+    private static Field measure(HcsImageServer server, Position position, String field, String imageId, String content,
                                  PathObjectHierarchy hierarchy, int patch, BooleanSupplier cancelled) throws IOException {
         var metrics = new LinkedHashMap<String, Double>();
         int n = server.nChannels(), width = Math.min(server.getWidth(), patch), height = Math.min(server.getHeight(), patch);
@@ -123,7 +220,7 @@ final class HcsQuality {
             }
         }
         metrics.values().removeIf(value -> !Double.isFinite(value));
-        return new Field(position, field, content, hierarchy != null, metrics);
+        return new Field(position, field, imageId, content, hierarchy != null, metrics);
     }
 
     private static int[] locations(int extent, int patch) {
@@ -200,8 +297,7 @@ final class HcsQuality {
         }
     }
 
-    private static Report aggregate(List<Field> fields, List<String> omissions) throws IOException {
-        if (fields.isEmpty()) throw new IOException("No readable fields with HCS plate positions. " + String.join(" · ", omissions.stream().limit(3).toList()));
+    private static Report aggregate(List<Field> fields, List<String> omissions, List<Validation> validations) {
         var groups = new LinkedHashMap<String, List<Field>>();
         for (var field : fields) groups.computeIfAbsent(field.position().source() + '\0' + field.position().well(),
                 ignored -> new ArrayList<>()).add(field);
@@ -228,7 +324,7 @@ final class HcsQuality {
             var controls = list.stream().filter(well -> "CTL".equalsIgnoreCase(well.content())).toList();
             if (controls.size() >= 3 && controls.size() < list.size()) gradients.addAll(gradients(controls, "CTL wells"));
         }
-        return new Report(List.copyOf(fields), List.copyOf(wells), List.copyOf(gradients), List.copyOf(omissions));
+        return new Report(List.copyOf(fields), List.copyOf(wells), List.copyOf(gradients), List.copyOf(omissions), List.copyOf(validations));
     }
 
     private static List<Gradient> gradients(List<Well> wells, String scope) {
@@ -274,7 +370,7 @@ final class HcsQuality {
     }
 
     private static void check(BooleanSupplier cancelled) {
-        if (cancelled.getAsBoolean()) throw new CancellationException();
+        HcsIntegrity.check(cancelled);
     }
 
     private HcsQuality() {}

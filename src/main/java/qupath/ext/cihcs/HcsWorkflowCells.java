@@ -31,7 +31,7 @@ final class HcsWorkflowCells {
                     entry.getMetadata().get(HcsProjects.FIELD), status, imported, existing, error);
         }
 
-        boolean hasCells() { return imported > 0 || existing > 0; }
+        boolean hasCoverage() { return imported > 0 || existing > 0 || "No cells".equals(status); }
     }
 
     static List<ProjectImageEntry<BufferedImage>> run(QuPathGUI gui, Project<BufferedImage> project,
@@ -48,7 +48,7 @@ final class HcsWorkflowCells {
                 try {
                     var report = importField(gui, project, entry, stepId, cancelled);
                     reports.add(report);
-                    if (report.hasCells()) objects.add(entry);
+                    if (report.hasCoverage()) objects.add(entry);
                 } catch (CancellationException error) {
                     throw error;
                 } catch (Exception error) {
@@ -56,7 +56,7 @@ final class HcsWorkflowCells {
                     throw new IOException("Unable to import HCS cells in " + entry.getImageName() + ": " + error.getMessage(), error);
                 }
             }
-            progress.accept(1.0, objects.size() + " fields with QuPath cells");
+            progress.accept(1.0, objects.size() + " fields checked for QuPath cells");
             return List.copyOf(objects);
         } catch (Exception error) {
             failure = error;
@@ -78,20 +78,25 @@ final class HcsWorkflowCells {
         try (var source = data.getServer()) {
             if (!(source instanceof HcsImageServer server))
                 throw new IOException("The field is no longer backed by the HCS plate.");
-            var layers = HcsLabels.CellLayers.from(HcsLabels.names(server));
             var existing = HcsLabels.combinedCellCount(data);
-            if (layers == null) return Report.of(entry, "Missing label layers", 0, existing, null);
             // Apply the effective OME-XML / plate calibration to the reader used for cytoplasm area.
             server.hcsMetadata().updatePixelSize(data);
             var traced = new LinkedHashMap<ImagePlane, List<PathObject>>();
-            for (int t = 0; t < server.nTimepoints(); t++) for (int z = 0; z < server.nZSlices(); z++) {
-                check(cancelled);
-                if (HcsLabels.alreadyImported(data, HcsLabels.COMBINED_CELLS, z, t)) continue;
-                var cells = HcsLabels.cells(server, layers, z, t);
-                if (!cells.isEmpty()) {
-                    if (stepId != null) cells.forEach(cell -> cell.getMetadata().put("CI Workflow step", stepId));
-                    traced.put(ImagePlane.getPlane(z, t), cells);
+            try {
+                var layers = HcsLabels.CellLayers.from(HcsLabels.names(server));
+                if (layers == null) return Report.of(entry, "Missing label layers", 0, existing, null);
+                for (int t = 0; t < server.nTimepoints(); t++) for (int z = 0; z < server.nZSlices(); z++) {
+                    check(cancelled);
+                    if (HcsLabels.alreadyImported(data, HcsLabels.COMBINED_CELLS, z, t)) continue;
+                    var cells = HcsLabels.cells(server, layers, z, t);
+                    if (!cells.isEmpty()) {
+                        if (stepId != null) cells.forEach(cell -> cell.getMetadata().put("CI Workflow step", stepId));
+                        traced.put(ImagePlane.getPlane(z, t), cells);
+                    }
                 }
+            } catch (IOException error) {
+                // Leave the field on Images so plate QC can report damaged data even if masks cannot be imported.
+                return Report.of(entry, "Unreadable label layers", 0, existing, HcsIntegrity.message(error));
             }
             if (traced.isEmpty()) return Report.of(entry, existing > 0 ? "Already imported" : "No cells", 0, existing, null);
 

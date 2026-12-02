@@ -52,6 +52,9 @@ public final class HcsPicoSmoke {
                 () -> false, (fraction, message) -> {});
         check(result.get("IMAGES").size() == 9 && result.get("OBJECTS").isEmpty(), "workflow routes the selected Pico well");
         check(Files.readString(output.resolve("cell-import.json")).contains("Missing label layers"), "workflow records absent masks");
+        var quality = HcsQuality.plate(cells, java.util.Map.of(), 48, () -> false, (fraction, message) -> {});
+        check(quality.validations().getFirst().checkedFields() == 18 && quality.omissions().isEmpty()
+                && quality.fields().size() == 18, "whole-plate Pico integrity checks retain valid fields");
         var reopened = ProjectIO.loadProject(project.getPath().toFile(), BufferedImage.class);
         try (var reader = reopened.getImageList().getFirst().readImageData().getServer()) {
             check(sum(reader.readRegion(1, 200, 200, 32, 32)) == 12200, "reopen the Pico project entry");

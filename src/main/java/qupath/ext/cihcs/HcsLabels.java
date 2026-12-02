@@ -18,6 +18,7 @@ import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 
 /** Reads integer segmentation masks independently of the raw intensity image. */
 final class HcsLabels {
@@ -51,13 +53,36 @@ final class HcsLabels {
 
     static List<String> names(HcsImageServer server) throws IOException {
         if (server.group() == null) return List.of();
-        var folder = server.group().resolve("labels");
+        return names(server.group());
+    }
+
+    static List<String> names(Path image) throws IOException {
+        var folder = image.resolve("labels");
         if (!Files.isRegularFile(folder.resolve(".zattrs"))) return List.of();
-        var values = HcsPlate.attributes(folder).getAsJsonArray("labels");
-        if (values == null) return List.of();
-        var labels = new ArrayList<String>();
-        for (var item : values) labels.add(item.getAsString());
-        return List.copyOf(labels);
+        try {
+            var values = HcsPlate.attributes(folder).getAsJsonArray("labels");
+            if (values == null) return List.of();
+            var labels = new ArrayList<String>();
+            for (var item : values) labels.add(item.getAsString());
+            return List.copyOf(labels);
+        } catch (RuntimeException error) {
+            throw new IOException("Invalid label inventory in " + folder, error);
+        }
+    }
+
+    static boolean hasEmptyCellMask(HcsImageServer server, BooleanSupplier cancelled) throws IOException {
+        var name = CellLayers.find(names(server), "cells", "cell");
+        if (name == null) return false;
+        var mask = mask(server, name);
+        int width = mask.size("x"), height = mask.size("y"), block = 512;
+        for (int t = 0; t < mask.size("t"); t++) for (int z = 0; z < mask.size("z"); z++) {
+            for (int y = 0; y < height; y += block) for (int x = 0; x < width; x += block) {
+                HcsIntegrity.check(cancelled);
+                var ids = integers(mask.read(0, t, 0, z, y, x, Math.min(block, height - y), Math.min(block, width - x)));
+                for (int id : ids) if (id != 0) return false;
+            }
+        }
+        return true;
     }
 
     private static HcsPyramid mask(HcsImageServer server, String name) throws IOException {
