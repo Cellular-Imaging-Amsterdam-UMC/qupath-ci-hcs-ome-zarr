@@ -1,0 +1,7 @@
+build/
+.gradle/
+node_modules/
+.DS_Store
+.work/
+web/dist/
+hs_err_pid*.log

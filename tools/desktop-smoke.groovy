@@ -1,0 +1,195 @@
+import com.google.gson.Gson
+import javafx.application.Platform
+import javafx.scene.control.*
+import javafx.scene.image.ImageView
+import javafx.stage.Stage
+import javafx.stage.Window
+import qupath.lib.gui.QuPathGUI
+import qupath.lib.gui.prefs.PathPrefs
+import qupath.lib.projects.Projects
+import java.awt.image.BufferedImage
+import java.net.http.*
+import java.nio.file.*
+import java.util.concurrent.*
+
+def root = Path.of(System.getenv('CI_HCS_TEST'))
+def small = Path.of(System.getenv('CI_HCS_SMALL'))
+def labeled = Path.of(System.getenv('CI_HCS_LABELED'))
+PathPrefs.userPathProperty().set(root.resolve('profile').toString())
+PathPrefs.imageTypeSettingProperty().set(PathPrefs.ImageTypeSetting.AUTO_ESTIMATE)
+
+def onFx = { Closure action ->
+    def task = new FutureTask(action as Callable)
+    Platform.runLater(task)
+    task.get(35, TimeUnit.SECONDS)
+}
+def waitFor = { String why, Closure check ->
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(65)
+    def value
+    while (!(value = check()) && System.nanoTime() < until) Thread.sleep(100)
+    assert value : why
+    value
+}
+def dialog = { title ->
+    waitFor(title) { onFx { Window.windows.find { it instanceof Stage && it.showing && it.title == title } } }
+}
+def control = { owner, css, text -> owner.lookupAll(css).find { it.text == text } }
+def startup = new FutureTask({
+    Platform.setImplicitExit(false)
+    QuPathGUI.createInstance(new Stage())
+} as Callable)
+Platform.startup(startup)
+try {
+    def gui = startup.get(35, TimeUnit.SECONDS)
+    def project = Projects.createProject(Files.createTempDirectory(root, 'desktop-project-').toFile(), BufferedImage.class)
+    project.syncChanges()
+    def gson = new Gson()
+    def workflows = Files.createDirectory(project.path.parent.resolve('ci-workflows'))
+    Files.writeString(workflows.resolve('HCS test.json'), gson.toJson([
+        version: 1,
+        steps: [[id:'plate',kind:'HCS_PLATE',x:20,y:80,settings:[:]],
+                [id:'check',kind:'IMAGE_CHECK',x:340,y:80,
+                 settings:[calibration:true,channels:['Channel 1'],saturation:false,maxPercent:100,onFailure:'STOP']]],
+        links: [[source:'plate',target:'check',port:'IMAGES']]
+    ]))
+    def plates = onFx {
+        gui.setProject(project)
+        gui.stage.show()
+        def tabs = gui.analysisTabPane.tabs
+        def tab = tabs.find { it.text == 'Plates' }
+        assert tab?.graphic
+        assert tabs[tabs.indexOf(tab)-1].text == 'Project'
+        assert tabs[tabs.indexOf(tab)+1].text == 'Image'
+        gui.analysisTabPane.selectionModel.select(tab)
+        tab.content
+    }
+    def plateClass = plates.class.classLoader.loadClass('qupath.ext.cihcs.HcsPlate')
+    def readPlate = plateClass.getDeclaredMethod('open', Path)
+    readPlate.accessible = true
+    def addPlate = plates.class.getDeclaredMethod('installPlate', plateClass, Boolean.TYPE)
+    addPlate.accessible = true
+    onFx {
+        addPlate.invoke(plates, readPlate.invoke(null, labeled), true)
+        def tree = plates.lookup('.tree-view') as TreeView
+        def row = tree.root.children.first().children.first()
+        row.expanded = true
+        tree.selectionModel.select(row.children.first())
+    }
+    waitFor('labeled well thumbnails') {
+        onFx {
+            plates.lookupAll('.ci-hcs-thumb').count { it.graphic instanceof ImageView && it.graphic.image != null } >= 2
+        }
+    }
+    onFx { control(plates, '.ci-hcs-thumb', 'Field 0').fire() }
+    waitFor('field opened as project entry') { onFx { gui.imageData && project.imageList.size() == 1 } }
+    def layer = onFx {
+        def show = control(plates, '.check-box', 'Show labels')
+        assert show && !show.disabled
+        show.fire()
+        def cells = control(plates, '.check-box', 'cells')
+        assert cells && !cells.disabled
+        cells.fire()
+        def overlay = gui.viewer.customOverlayLayers.find { it.class.name.contains('HcsLabels') }
+        assert overlay
+        overlay
+    }
+    def frame = layer.class.getDeclaredField('rendered')
+    frame.accessible = true
+    waitFor('segmentation mask rendered by the viewer') {
+        onFx {
+            def rendered = frame.get(layer)
+            if (rendered == null) return false
+            def tile = rendered.class.getDeclaredMethod('image')
+            tile.accessible = true
+            def pixels = tile.invoke(rendered)
+            pixels.getRGB(0, 0, pixels.width, pixels.height, null, 0, pixels.width).any { it != 0 }
+        }
+    }
+    onFx {
+        gui.imageData.setChanged(false)
+        gui.viewer.setImageData(null)
+        addPlate.invoke(plates, readPlate.invoke(null, small), true)
+        gui.getMenu('Extensions>CI Workflow', false).items.first().fire()
+    }
+    def workflow = dialog('CI Workflow')
+    Platform.runLater { control(workflow.scene.root, '.button', 'Open…').fire() }
+    def open = dialog('Open workflow')
+    onFx {
+        def pane = open.scene.root
+        pane.applyCss()
+        pane.lookup('.combo-box').value = 'HCS test.json'
+        pane.lookupAll('.button').find { it instanceof Button && it.defaultButton }.fire()
+    }
+    def graph = onFx { workflow.scene.root.center }
+    waitFor('HCS graph and palette') {
+        onFx {
+            graph.engine.executeScript(
+                "document.querySelector('[aria-label=\"Add HCS Plate\"]') !== null && document.querySelector('[data-node=\"plate\"]') !== null")
+        }
+    }
+    def base = URI.create(onFx { graph.engine.location })
+    def command = { List args ->
+        def request = HttpRequest.newBuilder(base.resolve('command'))
+                .header('Origin', base.scheme + '://' + base.authority)
+                .header('Content-Type', 'text/plain')
+                .POST(HttpRequest.BodyPublishers.ofString(gson.toJson(args))).build()
+        assert HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode() == 200
+    }
+    command(['configure','plate'])
+    def editor = dialog('HCS Plate · Workflow settings')
+    onFx {
+        def pane = editor.scene.root
+        pane.applyCss()
+        pane.layout()
+        def well = pane.lookupAll('.toggle-button').find { it.accessibleText == 'A01' } as ToggleButton
+        def second = pane.lookupAll('.toggle-button').find { it.accessibleText == 'B01' } as ToggleButton
+        assert well && second
+        well.fire()
+        assert well.selected && !second.selected
+        control(pane, '.radio-button', 'Assign content').fire()
+        control(pane, '.button', 'Apply to selected wells').fire()
+        assert well.text == 'CTL'
+        assert ['Blank template','Open CSV…','Save matrix CSV…','Save list CSV…'].every { name ->
+            def button = control(pane, '.button', name)
+            button?.graphic && !button.disabled
+        }
+        def save = pane.lookupButton(pane.buttonTypes.find { it.text == 'Save Step' })
+        assert save?.graphic && !save.disabled
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(editor.scene.snapshot(null), null),
+                'png', root.resolve('plate-editor.png').toFile())
+        save.fire()
+    }
+    waitFor('configured plate step') {
+        onFx { graph.engine.executeScript("document.querySelector('[data-node=\"plate\"] .state').textContent.includes('1 well')") }
+    }
+    command(['configure','check'])
+    def check = dialog('Image Quality Check')
+    onFx {
+        assert check.scene.root.lookupAll('.check-box').any { it.text.contains('calibration') }
+        control(check.scene.root, '.button', 'Cancel').fire()
+    }
+    onFx {
+        def run = workflow.scene.lookup('#workflow-run')
+        assert run && !run.disabled
+        run.fire()
+    }
+    waitFor('HCS workflow ran') {
+        onFx { workflow.scene.lookup('#workflow-status').text.startsWith('Finished') }
+    }
+    onFx {
+        assert project.imageList.size() == 10
+        assert project.imageList.count { it.metadata['HCS well'] == 'A01' && it.metadata['HCS well content'] == 'CTL' } == 9
+        assert project.imageList.every { it.metadata['HCS well'] != 'B01' }
+    }
+    assert Files.walk(workflows).withCloseable { paths ->
+        paths.anyMatch { it.fileName.toString() == 'plate-wells.csv' }
+    }
+    assert Files.walk(workflows).withCloseable { paths ->
+        paths.filter { it.fileName.toString() == 'image-check.json' }.anyMatch {
+            gson.fromJson(Files.readString(it), List).size() == 9
+        }
+    }
+    println 'HCS_DESKTOP_WORKFLOW_OK'
+} finally {
+    Platform.exit()
+}

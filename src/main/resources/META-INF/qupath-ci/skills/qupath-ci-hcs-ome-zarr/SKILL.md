@@ -1,0 +1,10 @@
+---
+name: qupath-ci-hcs-ome-zarr
+description: Use local OME-Zarr 0.4 HCS plates as image sources in QuPath CI Workflow.
+---
+
+Use `HCS_PLATE` as a source step with no input ports. Connect its `IMAGES` output to the image input of the next step. A workflow can use this as the only source. Keep a separate `INPUT` step only if a connected branch needs existing project images.
+
+Use `workflow_context` to check `HCS_PLATE` is available and use `workflow_validate` to validate the saved graph. Confirm the local plate path and intended well IDs with the user. Each well can supply multiple fields. The user starts this workflow in the QuPath UI after reviewing the plate editor. Do not call `workflow_run` for graphs with this source.
+
+The settings object has `platePath` containing the local directory path and `wells` keyed by displayed ID such as A01. Each well value contains boolean `selected` and `content` with E, CTL, or C1, C2, and so on. Omitted wells default to unselected E. The editor accepts a plate matrix or a Well,Selected,Content CSV. It can start a blank layout from the plate dimensions and edit either the visual map or list. Selected wells must have images. The run saves the matrix and list and stores HCS well and HCS well content on the project entries.

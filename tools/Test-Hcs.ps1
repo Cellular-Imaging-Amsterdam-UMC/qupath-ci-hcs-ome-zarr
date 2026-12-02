@@ -1,0 +1,44 @@
+param(
+    [Parameter(Mandatory)][string]$Standalone,
+    [Parameter(Mandatory)][string]$SmallPlate,
+    [Parameter(Mandatory)][string]$LabeledPlate,
+    [string]$JavaHome = $env:JAVA_HOME,
+    [string]$WorkflowJar
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath $Standalone).Path
+$repo = Split-Path $PSScriptRoot
+$jdk = (Resolve-Path -LiteralPath $JavaHome).Path
+$app = Join-Path $root 'QuPath-v0.7.0-Windows/app'
+$jar = Get-ChildItem (Join-Path $repo 'build/libs') -Filter 'qupath-ci-hcs-ome-zarr-*.jar' |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (!$jar) { throw 'Build the HCS extension JAR before running this test.' }
+$small = (Resolve-Path -LiteralPath $SmallPlate).Path
+$labeled = (Resolve-Path -LiteralPath $LabeledPlate).Path
+$tag = [guid]::NewGuid().ToString('N').Substring(0,8)
+$work = (New-Item -ItemType Directory -Force (Join-Path $repo "build/hcs-smoke-$tag")).FullName
+$classpath = "$app\*;$($jar.FullName)"
+& (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsSmoke.java')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.HcsSmoke $small $labeled $work
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($WorkflowJar) {
+    $extensions = (New-Item -ItemType Directory -Force (Join-Path $work 'profile/extensions')).FullName
+    Copy-Item -LiteralPath $jar.FullName,(Resolve-Path -LiteralPath $WorkflowJar).Path -Destination $extensions
+    $env:CI_HCS_TEST = $work
+    $env:CI_HCS_SMALL = $small
+    $env:CI_HCS_LABELED = $labeled
+    $env:QUPATH_BASE = $root
+    $log = Join-Path $work 'desktop.log'
+    Write-Host $log
+    $arguments = @('-q', "-Dqupath.prefs.name=io.github.qupath/ci-hcs-test-$tag",
+        'script', (Join-Path $PSScriptRoot 'desktop-smoke.groovy'))
+    & (Join-Path $root 'QuPath-v0.7.0-Windows/QuPath-0.7.0 (console).exe') @arguments *> $log
+    $code = $LASTEXITCODE
+    Get-Content -LiteralPath $log -Tail 30
+    if ($code -ne 0) { exit $code }
+    if (!(Select-String -LiteralPath $log -Quiet -SimpleMatch 'HCS_DESKTOP_WORKFLOW_OK')) {
+        throw 'Missing desktop verification. See the desktop log.'
+    }
+}

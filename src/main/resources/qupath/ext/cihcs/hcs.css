@@ -1,0 +1,17 @@
+.ci-hcs-heading { -fx-font-size: 19px; -fx-font-weight: bold; }
+.ci-hcs-primary { -fx-background-color: #176d64; -fx-text-fill: #f3fbf9; -fx-font-weight: bold; }
+.ci-hcs-axis { -fx-font-weight: bold; -fx-padding: 3 6; }
+.ci-hcs-well {
+    -fx-min-width: 46px; -fx-min-height: 31px; -fx-padding: 5 6; -fx-background-radius: 6;
+    -fx-border-radius: 6; -fx-border-width: 1.5; -fx-border-color: transparent;
+}
+.ci-hcs-well.ci-hcs-control { -fx-background-color: #474372; -fx-text-fill: white; }
+.ci-hcs-well.ci-hcs-compound { -fx-background-color: #194f65; -fx-text-fill: white; }
+.ci-hcs-well.ci-hcs-no-image { -fx-opacity: 0.63; }
+.ci-hcs-well:selected { -fx-background-color: #176d64; -fx-border-color: #79e7c2; -fx-text-fill: white; }
+.ci-hcs-well:focused { -fx-border-color: -fx-focus-color; }
+.ci-hcs-well:focused:selected { -fx-border-color: #79e7c2; }
+.ci-hcs-thumb { -fx-padding: 6; -fx-alignment: center; -fx-border-color: derive(-fx-base, 16%); -fx-border-radius: 6; }
+
+.ci-hcs-dense .ci-hcs-well { -fx-min-width: 35px; -fx-min-height: 22px; -fx-padding: 2 4; }
+.ci-hcs-dense .ci-hcs-axis { -fx-padding: 2 4; }
