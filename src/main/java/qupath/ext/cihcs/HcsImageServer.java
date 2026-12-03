@@ -28,9 +28,10 @@ final class HcsImageServer extends AbstractTileableImageServer {
     HcsImageServer(HcsPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
         this.field = field;
-        group = plate.pico() == null && plate.remote() == null ? HcsPlate.group(plate.root(), field.path()) : null;
+        group = plate.hasZarrLabels() ? HcsPlate.group(plate.root(), field.path()) : null;
         var remote = plate.remote();
         pixels = remote != null ? new HcsRemotePixels(remote.provider().openImage(remote.images().get(field.path())))
+                : plate.incucyte() != null ? new IncucytePixels(plate.incucyte(), field)
                 : group == null ? new PicoPixels(plate.pico(), field) : new HcsPyramid(group);
         hcsMetadata = new HcsImageMetadata(plate, field, pixels, group == null ? null : HcsPlate.attributes(group));
         var resolutions = pixels.resolutions();
@@ -57,6 +58,8 @@ final class HcsImageServer extends AbstractTileableImageServer {
         return contrastSample;
     }
 
+    boolean frameAvailable(int time) { return !(pixels instanceof IncucytePixels incucyte) || incucyte.available(time); }
+
     ImageData<BufferedImage> createImageData(ImageData.ImageType type) {
         var data = new ImageData<BufferedImage>(this, HcsImageTypes.compatible(type, nChannels()));
         hcsMetadata.applyDetails(data);
@@ -66,7 +69,7 @@ final class HcsImageServer extends AbstractTileableImageServer {
 
     @Override public ImageServerMetadata getOriginalMetadata() { return metadata; }
     @Override public String getServerType() { return "CI HCS"; }
-    @Override public Collection<URI> getURIs() { return List.of(plate.location()); }
+    @Override public Collection<URI> getURIs() { return List.of(plate.incucyte() == null ? plate.location() : plate.root().toUri()); }
     @Override protected String createID() { return HcsServerBuilder.fieldId(plate, field); }
     @Override protected ServerBuilder<BufferedImage> createServerBuilder() { return HcsServerBuilder.builder(plate, field); }
 

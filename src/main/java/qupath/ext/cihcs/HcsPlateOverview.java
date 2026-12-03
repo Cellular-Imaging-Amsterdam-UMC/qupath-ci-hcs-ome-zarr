@@ -7,33 +7,38 @@ import javafx.embed.swing.SwingFXUtils;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.geometry.Point2D;
-import javafx.scene.Group;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonBase;
 import javafx.scene.control.ChoiceBox;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressBar;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.Tooltip;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.input.ScrollEvent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
-import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.GridPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.transform.Scale;
 
 import java.io.IOException;
-import java.util.EnumMap;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.concurrent.Executor;
-import java.util.function.Consumer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.function.BiConsumer;
 
 final class HcsPlateOverview extends VBox {
     private static final double[] ZOOM_LEVELS = {1, 1.25, 1.5, 2, 2.5, 3, 4};
@@ -45,34 +50,46 @@ final class HcsPlateOverview extends VBox {
     }
 
     private record WellTile(Button button, ImageView image) {}
-    private record Cached(Image image, int fields, String error) {}
+    private record Cached(Image image, int fields, int missing, String error) {}
+    private record PreviewKey(Mode mode, int time) {}
 
     private final HcsPlate plate;
     private final Executor executor;
     private final ChoiceBox<Mode> mode = new ChoiceBox<>(FXCollections.observableArrayList(Mode.values()));
+    private final ComboBox<Integer> time = new ComboBox<>();
     private final Map<String, WellTile> tiles = new HashMap<>();
-    private final Map<Mode, Map<String, Cached>> cache = new EnumMap<>(Mode.class);
+    private final LinkedHashMap<PreviewKey, Map<String, Cached>> cache = new LinkedHashMap<>(8, .75f, true);
     private final ProgressBar progress = new ProgressBar();
     private final Label status = new Label();
     private Task<Void> loading;
     private long generation;
     private boolean showing;
     private int zoomLevel;
+    private double alignmentX = 0.5;
+    private double alignmentY = 0.5;
     private final GridPane plateGrid;
+    private final Pane canvas = new Pane();
     private final ScrollPane scroll;
     private final Scale plateScale = new Scale();
     private final Label zoomLabel = new Label();
+    private double viewportWidth;
+    private double viewportHeight;
+    private Point2D zoomPointer;
+    private Point2D zoomAnchor;
     private Point2D dragStart;
     private double dragH, dragV;
     private ButtonBase pressedWell;
     private boolean dragging;
 
-    HcsPlateOverview(HcsPlate plate, Executor executor, Consumer<HcsPlate.Well> openWell) {
+    HcsPlateOverview(HcsPlate plate, Executor executor, int initialTime, BiConsumer<HcsPlate.Well, Integer> openWell) {
         this.plate = plate;
         this.executor = executor;
         setId("ci-hcs-plate-overview");
         setSpacing(6);
-        for (var option : Mode.values()) cache.put(option, new HashMap<>());
+        time.setId("ci-hcs-overview-time");
+        time.setAccessibleText("Plate overview time point");
+        HcsUi.plateTimes(time, plate, initialTime);
+        time.valueProperty().addListener((obs, previous, next) -> { if (showing) load(); });
         mode.setId("ci-hcs-overview-mode");
         mode.setAccessibleText("Fields shown in the plate overview");
         mode.setValue(HcsWellOverview.showAllByDefault(plate) ? Mode.ALL : Mode.ONE);
@@ -80,25 +97,43 @@ final class HcsPlateOverview extends VBox {
 
         plateGrid = grid(openWell);
         plateGrid.setId("ci-hcs-overview-grid");
+        plateGrid.setManaged(false);
         plateGrid.getTransforms().add(plateScale);
-        // Group includes its child's visual bounds in layout, so the scrollbars follow the scaled plate.
-        var centeredPlate = new StackPane(new Group(plateGrid));
-        scroll = HcsUi.scroll(centeredPlate);
+        canvas.getChildren().add(plateGrid);
+        scroll = HcsUi.scroll(canvas);
         scroll.setId("ci-hcs-overview-scroll");
-        scroll.setFitToHeight(true);
+        // Give the content an explicit size so the skin cannot alternate between
+        // fitting it to the viewport and honoring its scaled minimum size.
+        scroll.setFitToWidth(false);
+        scroll.setFitToHeight(false);
         scroll.setPannable(false);
+        // Keep subpixel scroll offsets when zooming repeatedly around the same point.
+        scroll.setSnapToPixel(false);
+        // Reserve the same viewport at every zoom level, including when both axes fit.
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.ALWAYS);
+        scroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.ALWAYS);
         scroll.setMinSize(0, 0);
         VBox.setVgrow(scroll, Priority.ALWAYS);
-        plateGrid.layoutBoundsProperty().addListener(obs -> updateFit());
-        scroll.widthProperty().addListener(obs -> updateFit());
-        scroll.heightProperty().addListener(obs -> updateFit());
-        scroll.insetsProperty().addListener(obs -> updateFit());
+        canvas.widthProperty().addListener(obs -> positionPlate());
+        canvas.heightProperty().addListener(obs -> positionPlate());
+        scroll.viewportBoundsProperty().addListener((obs, previous, next) -> {
+            double width = Math.floor(next.getWidth());
+            double height = Math.floor(next.getHeight());
+            if (width == viewportWidth && height == viewportHeight) return;
+            viewportWidth = width;
+            viewportHeight = height;
+            zoomPointer = null;
+            updateFit();
+        });
+        scroll.addEventFilter(KeyEvent.KEY_PRESSED, event -> zoomPointer = null);
         scroll.addEventFilter(ScrollEvent.SCROLL, event -> {
-            if (event.isControlDown() && event.getDeltaY() != 0) {
-                changeZoom(zoomLevel + (event.getDeltaY() > 0 ? 1 : -1),
-                        new Point2D(event.getSceneX(), event.getSceneY()));
+            var viewport = scroll.lookup(".viewport");
+            var point = new Point2D(event.getSceneX(), event.getSceneY());
+            if (event.getDeltaY() != 0 && viewport != null
+                    && viewport.getLayoutBounds().contains(viewport.sceneToLocal(point))) {
+                if (!event.isInertia()) changeZoom(zoomLevel + (event.getDeltaY() > 0 ? 1 : -1), point);
                 event.consume();
-            }
+            } else zoomPointer = null;
         });
 
         installPanning();
@@ -111,7 +146,7 @@ final class HcsPlateOverview extends VBox {
         var zoomIn = new Button("+");
         zoomIn.setId("ci-hcs-overview-zoom-in");
         zoomIn.setAccessibleText("Zoom in");
-        zoomIn.setTooltip(new Tooltip("Zoom in or Ctrl+scroll"));
+        zoomIn.setTooltip(new Tooltip("Zoom in or use the mouse wheel"));
         zoomIn.setOnAction(event -> changeZoom(zoomLevel + 1, viewportCenter()));
         var fit = new Button("Fit plate");
         fit.setId("ci-hcs-overview-fit");
@@ -123,30 +158,31 @@ final class HcsPlateOverview extends VBox {
             fit.setDisable(zoomLevel == 0);
         });
         setZoom(0);
-        var zoom = new javafx.scene.layout.HBox(5, zoomOut, zoomLabel, zoomIn, fit);
+        var zoom = new HBox(5, zoomOut, zoomLabel, zoomIn, fit);
         zoom.setAlignment(Pos.CENTER_LEFT);
         progress.setId("ci-hcs-overview-progress");
         progress.setPrefWidth(126);
         status.setId("ci-hcs-overview-status");
-        var toolbar = new FlowPane(8, 6, mode, zoom, progress, status);
+        status.setMinWidth(0);
+        var toolbar = new HBox(8, mode, time, zoom, progress, status);
         toolbar.setAlignment(Pos.CENTER_LEFT);
         toolbar.setPadding(new Insets(3, 5, 0, 5));
         getChildren().addAll(toolbar, scroll);
     }
 
     private void setZoom(int level) {
-        boolean wasFitted = zoomLevel == 0;
         zoomLevel = Math.clamp(level, 0, ZOOM_LEVELS.length - 1);
-        boolean fitted = zoomLevel == 0;
-        var policy = fitted ? ScrollPane.ScrollBarPolicy.NEVER : ScrollPane.ScrollBarPolicy.AS_NEEDED;
-        scroll.setHbarPolicy(policy);
-        scroll.setVbarPolicy(policy);
-        if (wasFitted && !fitted) {
-            scroll.setHvalue(0.5);
-            scroll.setVvalue(0.5);
-        }
         zoomLabel.setText(Math.round(ZOOM_LEVELS[zoomLevel] * 100) + "%");
+        if (zoomLevel == 0) {
+            zoomPointer = null;
+            alignmentX = 0.5;
+            alignmentY = 0.5;
+        }
         updateFit();
+        if (zoomLevel == 0) {
+            scroll.setHvalue(0);
+            scroll.setVvalue(0);
+        }
     }
 
     private Point2D viewportCenter() {
@@ -158,16 +194,38 @@ final class HcsPlateOverview extends VBox {
 
     private void changeZoom(int level, Point2D cursor) {
         if (zoomLevel == Math.clamp(level, 0, ZOOM_LEVELS.length - 1)) return;
-        var anchor = cursor == null ? null : plateGrid.sceneToLocal(cursor);
+        var anchor = cursor == null ? null : zoomPointer != null && zoomPointer.distance(cursor) < 0.25
+                ? zoomAnchor : plateGrid.sceneToLocal(cursor);
         setZoom(level);
         if (anchor == null || zoomLevel == 0) return;
+        scroll.requestLayout();
         scroll.layout();
-        var moved = plateGrid.localToScene(anchor).subtract(cursor);
-        pan(moved.getX(), moved.getY(), scroll.getHvalue(), scroll.getVvalue());
+        var viewport = scroll.lookup(".viewport");
+        if (viewport == null) return;
+        var local = viewport.sceneToLocal(cursor);
+        double overflowX = canvas.getWidth() - viewport.getLayoutBounds().getWidth();
+        double overflowY = canvas.getHeight() - viewport.getLayoutBounds().getHeight();
+        double targetX = local.getX() - anchor.getX() * plateScale.getX();
+        double targetY = local.getY() - anchor.getY() * plateScale.getY();
+        // An axis that still fits can use its free space to hold the cursor anchor.
+        if (overflowX <= 0) alignmentX = alignment(targetX, freeWidth(), alignmentX);
+        if (overflowY <= 0) alignmentY = alignment(targetY, freeHeight(), alignmentY);
+        positionPlate();
+        var displacement = viewport.sceneToLocal(plateGrid.localToScene(anchor)).subtract(local);
+        if (overflowX > 0) scroll.setHvalue(Math.clamp(scroll.getHvalue() + displacement.getX() / overflowX, 0, 1));
+        if (overflowY > 0) scroll.setVvalue(Math.clamp(scroll.getVvalue() + displacement.getY() / overflowY, 0, 1));
+        // Avoid feeding subpixel scroll rounding back into the next wheel tick.
+        zoomPointer = cursor;
+        zoomAnchor = anchor;
+    }
+
+    private static double alignment(double position, double freeSpace, double previous) {
+        return freeSpace > 0 ? Math.clamp(position / freeSpace, 0, 1) : previous;
     }
 
     private void installPanning() {
         scroll.addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
+            zoomPointer = null;
             dragStart = null;
             pressedWell = null;
             dragging = false;
@@ -211,20 +269,38 @@ final class HcsPlateOverview extends VBox {
     }
 
     private void updateFit() {
-        var bounds = plateGrid.getLayoutBounds();
-        var insets = scroll.getInsets();
-        // Keep the fit baseline stable when zooming changes scrollbar visibility.
-        // Leave a pixel on each edge for JavaFX's pixel snapping.
-        double width = scroll.getWidth() - insets.getLeft() - insets.getRight() - 2;
-        double height = scroll.getHeight() - insets.getTop() - insets.getBottom() - 2;
-        if (width <= 0 || height <= 0 || bounds.getWidth() <= 0 || bounds.getHeight() <= 0) return;
-        double fit = Math.min(width / bounds.getWidth(), height / bounds.getHeight());
+        double width = viewportWidth - 2;
+        double height = viewportHeight - 2;
+        if (width <= 0 || height <= 0) return;
+        double gridWidth = Math.ceil(plateGrid.prefWidth(-1));
+        double gridHeight = Math.ceil(plateGrid.prefHeight(gridWidth));
+        if (gridWidth <= 0 || gridHeight <= 0) return;
+        plateGrid.resize(gridWidth, gridHeight);
+        plateGrid.layout();
+        double fit = Math.min(width / gridWidth, height / gridHeight);
         double scale = fit * ZOOM_LEVELS[zoomLevel];
         plateScale.setX(scale);
         plateScale.setY(scale);
+        double contentWidth = Math.max(viewportWidth, Math.ceil(gridWidth * scale));
+        double contentHeight = Math.max(viewportHeight, Math.ceil(gridHeight * scale));
+        canvas.setPrefSize(contentWidth, contentHeight);
+        positionPlate();
     }
 
-    private GridPane grid(Consumer<HcsPlate.Well> openWell) {
+    private void positionPlate() {
+        plateGrid.setLayoutX(freeWidth() * alignmentX);
+        plateGrid.setLayoutY(freeHeight() * alignmentY);
+    }
+
+    private double freeWidth() {
+        return Math.max(0, canvas.getWidth() - plateGrid.getWidth() * plateScale.getX());
+    }
+
+    private double freeHeight() {
+        return Math.max(0, canvas.getHeight() - plateGrid.getHeight() * plateScale.getY());
+    }
+
+    private GridPane grid(BiConsumer<HcsPlate.Well, Integer> openWell) {
         var grid = new GridPane();
         grid.setPadding(new Insets(6));
         grid.setHgap(3);
@@ -247,7 +323,7 @@ final class HcsPlateOverview extends VBox {
                 var tile = tile(id, size);
                 if (well != null) {
                     tiles.put(id, tile);
-                    tile.button().setOnAction(event -> openWell.accept(well));
+                    tile.button().setOnAction(event -> openWell.accept(well, time.getValue() == null ? 0 : time.getValue()));
                 } else {
                     tile.button().setDisable(true);
                 }
@@ -293,34 +369,51 @@ final class HcsPlateOverview extends VBox {
     private void load() {
         stop();
         var selected = mode.getValue();
-        var previews = cache.get(selected);
+        int frame = time.getValue() == null ? -1 : time.getValue();
+        var previews = cache.computeIfAbsent(new PreviewKey(selected, frame), key -> new HashMap<>());
+        while (cache.size() > 5) cache.pollFirstEntry();
         var known = Map.copyOf(previews);
         var current = generation;
         var wells = java.util.List.copyOf(plate.wells().values());
         tiles.forEach((id, tile) -> show(id, known.get(id)));
         loading = new Task<>() {
-            @Override protected Void call() {
+            @Override protected Void call() throws Exception {
                 int done = 0, failed = 0;
-                for (var well : wells) {
-                    if (isCancelled()) return null;
-                    var id = well.id();
-                    var result = known.get(id);
-                    if (result == null) {
-                        result = render(well, selected);
-                        if (isCancelled()) return null;
-                        var preview = result;
-                        Platform.runLater(() -> {
-                            if (generation == current) {
-                                previews.put(id, preview);
-                                show(id, preview);
+                int concurrent = plate.remote() == null && plate.incucyte() == null ? 1 : 4;
+                try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                    try {
+                        for (int start = 0; start < wells.size() && !isCancelled(); start += concurrent) {
+                            var batch = wells.subList(start, Math.min(start + concurrent, wells.size()));
+                            var pending = new ArrayList<Future<Cached>>(batch.size());
+                            for (var well : batch) {
+                                var cached = known.get(well.id());
+                                pending.add(cached == null && concurrent > 1 ? pool.submit(() -> render(well, selected, frame)) : null);
                             }
-                        });
+                            for (int i = 0; i < batch.size() && !isCancelled(); i++) {
+                                var well = batch.get(i);
+                                var id = well.id();
+                                var result = known.get(id);
+                                if (result == null) {
+                                    var job = pending.get(i);
+                                    var preview = job == null ? render(well, selected, frame) : job.get();
+                                    result = preview;
+                                    Platform.runLater(() -> {
+                                        if (generation != current) return;
+                                        if (preview.error() == null && preview.missing() == 0) previews.put(id, preview);
+                                        show(id, preview);
+                                    });
+                                }
+                                if (result.error() != null) failed++;
+                                done++;
+                                updateProgress(done, wells.size());
+                                updateMessage(done + " / " + wells.size() + " wells");
+                            }
+                        }
+                    } finally {
+                        pool.shutdownNow();
                     }
-                    if (result.error() != null) failed++;
-                    done++;
-                    updateProgress(done, wells.size());
-                    updateMessage(done + " / " + wells.size() + " wells");
                 }
+                if (isCancelled()) return null;
                 updateProgress(1, 1);
                 updateMessage(failed == 0 ? done + " wells loaded" : done - failed + " wells loaded · " + failed + " unavailable");
                 return null;
@@ -328,16 +421,22 @@ final class HcsPlateOverview extends VBox {
         };
         progress.progressProperty().bind(loading.progressProperty());
         status.textProperty().bind(loading.messageProperty());
+        var task = loading;
+        task.setOnFailed(event -> {
+            if (generation != current) return;
+            status.textProperty().unbind();
+            status.setText(HcsIntegrity.message(task.getException()));
+        });
         executor.execute(loading);
     }
 
-    private Cached render(HcsPlate.Well well, Mode selected) {
+    private Cached render(HcsPlate.Well well, Mode selected, int frame) {
         try {
-            var preview = HcsWellOverview.render(plate, well, selected == Mode.ALL);
+            var preview = HcsWellOverview.render(plate, well, selected == Mode.ALL, frame);
             var image = preview.image() == null ? null : SwingFXUtils.toFXImage(preview.image(), null);
-            return new Cached(image, preview.fields(), null);
+            return new Cached(image, preview.fields(), preview.missing(), null);
         } catch (IOException | IllegalArgumentException error) {
-            return new Cached(null, 0, error.getMessage());
+            return new Cached(null, 0, 0, HcsIntegrity.message(error));
         }
     }
 
@@ -345,6 +444,7 @@ final class HcsPlateOverview extends VBox {
         var tile = tiles.get(id);
         tile.image().setImage(preview == null ? null : preview.image());
         tile.button().setTooltip(preview == null ? null : new Tooltip(preview.error() != null
-                ? id + " · " + preview.error() : id + " · " + preview.fields() + " fields"));
+                ? id + " · " + preview.error() : id + " · " + preview.fields() + " fields"
+                + (preview.missing() == 0 ? "" : " · " + preview.missing() + " thumbnails unavailable")));
     }
 }

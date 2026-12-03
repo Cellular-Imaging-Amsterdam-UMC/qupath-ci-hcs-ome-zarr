@@ -31,30 +31,52 @@ final class HcsSelection {
     ImageType imageType;
     boolean importCells;
     final Map<String, Cell> cells = new LinkedHashMap<>();
+    Set<String> acquired;
 
     HcsSelection(HcsPlate plate) {
         this.plate = plate;
-        imageType = HcsImageTypes.preferred(plate.location());
+        acquired = plate.wells().keySet();
+        imageType = HcsImageTypes.preferred(plate);
         for (var row : plate.rows()) for (var col : plate.columns())
             cells.put(row + HcsPlate.displayColumn(col), EMPTY);
+    }
+
+    static HcsSelection plateTemplate(HcsPlate plate) {
+        var template = new HcsSelection(plate);
+        if (plate.incucyte() != null) plate.incucyte().codes().forEach((well, code) -> {
+            if (template.cells.containsKey(well)) template.put(well, new Cell(plate.wells().containsKey(well), code));
+        });
+        return template;
     }
 
     static HcsSelection fromSettings(JsonObject settings) throws IOException {
         var path = HcsPlate.text(settings, "platePath", "");
         if (path.isBlank()) throw new IOException("Choose an HCS plate.");
-        var selection = new HcsSelection(HcsPlate.open(path));
+        return fromSettings(settings, HcsPlate.open(path));
+    }
+
+    static HcsSelection fromSettings(JsonObject settings, HcsPlate reference) {
+        var selection = new HcsSelection(reference);
         if (settings.has("imageType")) selection.imageType = HcsImageTypes.parse(settings.get("imageType").getAsString());
         var importCells = settings.get("importCells");
         if (importCells != null && (!importCells.isJsonPrimitive() || !importCells.getAsJsonPrimitive().isBoolean()))
-            throw new IllegalArgumentException("Import QuPath cells must be true or false.");
+            throw new IllegalArgumentException("Import segmentation labels must be true or false.");
         selection.importCells = importCells != null && importCells.getAsBoolean();
-        var wells = settings.getAsJsonObject("wells");
-        if (wells != null) for (var entry : wells.entrySet()) {
-            var value = entry.getValue().getAsJsonObject();
-            selection.put(entry.getKey(), new Cell(selected(value.get("selected").getAsString()),
-                    value.get("content").getAsString()));
+        for (var entry : savedWells(settings).entrySet()) {
+            if (!selection.cells.containsKey(entry.getKey())) throw new IllegalArgumentException("Unknown well " + entry.getKey() + ".");
+            selection.cells.put(entry.getKey(), entry.getValue());
         }
         return selection;
+    }
+
+    static Map<String, Cell> savedWells(JsonObject settings) {
+        var wells = new LinkedHashMap<String, Cell>();
+        var configured = settings.getAsJsonObject("wells");
+        if (configured != null) for (var entry : configured.entrySet()) {
+            var value = entry.getValue().getAsJsonObject();
+            wells.put(entry.getKey(), new Cell(selected(value.get("selected").getAsString()), value.get("content").getAsString()));
+        }
+        return wells;
     }
 
     JsonObject settings() {
@@ -76,8 +98,8 @@ final class HcsSelection {
 
     void put(String id, Cell value) {
         if (!cells.containsKey(id)) throw new IllegalArgumentException("Unknown well " + id + ".");
-        if (value.selected() && !plate.wells().containsKey(id))
-            throw new IllegalArgumentException("Well " + id + " has no images in this plate.");
+        if (value.selected() && !acquired.contains(id) && !cells.get(id).selected())
+            throw new IllegalArgumentException("Well " + id + " has no images in the selected plates.");
         cells.put(id, value);
     }
 
@@ -104,6 +126,10 @@ final class HcsSelection {
     }
 
     static HcsSelection readCsv(Path path, HcsPlate plate) throws IOException {
+        return readCsv(path, plate, plate.wells().keySet());
+    }
+
+    static HcsSelection readCsv(Path path, HcsPlate plate, Set<String> acquired) throws IOException {
         if (Files.size(path) > 1024 * 1024) throw new IOException("The plate CSV exceeds 1 MB.");
         var lines = Files.readAllLines(path).stream().filter(line -> !line.isBlank()).toList();
         if (lines.isEmpty()) throw new IOException("The CSV is empty.");
@@ -111,6 +137,7 @@ final class HcsSelection {
         String separator = header.contains(",") ? "," : ";";
         var columns = tokens(header, separator);
         var selection = new HcsSelection(plate);
+        selection.acquired = acquired;
         var seen = new HashSet<String>();
         try {
             if (columns.equals(List.of("WELL", "SELECTED", "CONTENT"))) {

@@ -13,6 +13,8 @@ import javafx.scene.control.DialogPane;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.Image;
+import javafx.scene.layout.ColumnConstraints;
+import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Region;
 import javafx.scene.paint.Color;
@@ -22,6 +24,7 @@ import javafx.stage.Window;
 final class HcsUi {
     static final String OPEN_ZARR = "Open OME-Zarr";
     static final String OPEN_PICO = "Open PICO experiment.db";
+    static final String OPEN_INCUCYTE = "Open Incucyte";
     private static final String LAST_PLATE_PARENT = "ci-hcs-last-plate-parent";
     static final ButtonType SAVE_STEP = new ButtonType("Save Step", ButtonBar.ButtonData.OK_DONE);
 
@@ -71,6 +74,22 @@ final class HcsUi {
         return button;
     }
 
+    static GridPane buttonRow(Button... buttons) {
+        var row = new GridPane();
+        row.setHgap(7);
+        for (int i = 0; i < buttons.length; i++) {
+            var column = new ColumnConstraints();
+            column.setPercentWidth(100.0 / buttons.length);
+            row.getColumnConstraints().add(column);
+            var button = buttons[i];
+            button.setMinWidth(0);
+            button.setMaxSize(Double.MAX_VALUE, Double.MAX_VALUE);
+            button.setWrapText(true);
+            row.add(button, i, 0);
+        }
+        return row;
+    }
+
     static HBox heading(String text) {
         var label = new Label(text);
         label.getStyleClass().add("ci-hcs-heading");
@@ -103,12 +122,16 @@ final class HcsUi {
             }
         });
         style(dialog.getDialogPane());
+        windowIcon(dialog);
+        return dialog;
+    }
+
+    static void windowIcon(Dialog<?> dialog) {
         var window = dialog.getDialogPane().getScene().getWindow();
         if (window instanceof javafx.stage.Stage stage) {
-            var stream = HcsUi.class.getResourceAsStream("plate.png");
-            if (stream != null) stage.getIcons().add(new Image(stream));
+            var url = HcsUi.class.getResource("plate.png");
+            if (url != null) stage.getIcons().setAll(new Image(url.toExternalForm()));
         }
-        return dialog;
     }
 
     static void sizeDialogToScreen(Dialog<?> dialog, Window owner, double preferredWidth, double preferredHeight) {
@@ -143,18 +166,14 @@ final class HcsUi {
         var alert = new Alert(Alert.AlertType.ERROR, msg);
         if (owner != null) alert.initOwner(owner);
         alert.setHeaderText("CI HCS");
+        windowIcon(alert);
         alert.show();
     }
 
     static javafx.scene.layout.GridPane plateChooser(Window owner,
             java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen,
             java.util.function.Consumer<java.net.URI> remote) {
-        var zarr = button(OPEN_ZARR, "open");
-        var pico = button(OPEN_PICO, "open");
-        zarr.setMaxWidth(Double.MAX_VALUE);
-        pico.setMaxWidth(Double.MAX_VALUE);
-        zarr.setOnAction(event -> chooseZarr(zarr.getScene() == null ? owner : zarr.getScene().getWindow(), root.get(), chosen));
-        pico.setOnAction(event -> chooseExperiment(pico.getScene() == null ? owner : pico.getScene().getWindow(), root.get(), chosen));
+        var choices = plateButtons(owner, root, chosen, remote);
         var buttons = new javafx.scene.layout.GridPane();
         buttons.setHgap(7);
         buttons.setVgap(5);
@@ -163,23 +182,80 @@ final class HcsUi {
             column.setPercentWidth(50);
             buttons.getColumnConstraints().add(column);
         }
-        buttons.add(zarr, 0, 0);
-        buttons.add(pico, 1, 0);
+        for (int i = 0; i < choices.size(); i++) buttons.add(choices.get(i), 0, i, 2, 1);
         buttons.widthProperty().addListener((obs, previous, width) -> {
-            boolean stack = width.doubleValue() < 2 * Math.max(zarr.prefWidth(-1), pico.prefWidth(-1)) + buttons.getHgap();
-            javafx.scene.layout.GridPane.setColumnSpan(zarr, stack ? 2 : 1);
-            javafx.scene.layout.GridPane.setColumnSpan(pico, stack ? 2 : 1);
-            javafx.scene.layout.GridPane.setColumnIndex(pico, stack ? 0 : 1);
-            javafx.scene.layout.GridPane.setRowIndex(pico, stack ? 1 : 0);
+            int row = 0;
+            for (int i = 0; i < choices.size(); ) {
+                var left = choices.get(i++);
+                var right = i < choices.size() ? choices.get(i) : null;
+                boolean pair = right != null && width.doubleValue() >= 2 * Math.max(left.prefWidth(-1), right.prefWidth(-1)) + buttons.getHgap();
+                GridPane.setConstraints(left, 0, row, pair ? 1 : 2, 1);
+                if (pair) { GridPane.setConstraints(right, 1, row, 1, 1); i++; }
+                row++;
+            }
         });
-        int row = 2;
+        return buttons;
+    }
+
+    static java.util.List<Button> plateButtons(Window owner,
+            java.util.function.Supplier<java.nio.file.Path> root, java.util.function.Consumer<java.nio.file.Path> chosen,
+            java.util.function.Consumer<java.net.URI> remote) {
+        var zarr = button(OPEN_ZARR, "open");
+        var pico = button(OPEN_PICO, "open");
+        var incucyte = button(OPEN_INCUCYTE, "open");
+        zarr.setOnAction(event -> chooseZarr(zarr.getScene() == null ? owner : zarr.getScene().getWindow(), root.get(), chosen));
+        pico.setOnAction(event -> chooseExperiment(pico.getScene() == null ? owner : pico.getScene().getWindow(), root.get(), chosen));
+        incucyte.setOnAction(event -> chooseIncucyte(incucyte.getScene() == null ? owner : incucyte.getScene().getWindow(), root.get(), remote));
+        var choices = new java.util.ArrayList<>(java.util.List.of(zarr, pico, incucyte));
         for (var provider : HcsPlate.providers()) {
             var button = button(provider.buttonLabel(), "open");
-            button.setMaxWidth(Double.MAX_VALUE);
             button.setOnAction(event -> provider.choose(button.getScene().getWindow(), remote));
-            buttons.add(button, 0, row++, 2, 1);
+            choices.add(button);
         }
-        return buttons;
+        choices.forEach(button -> button.setMaxWidth(Double.MAX_VALUE));
+        return choices;
+    }
+
+    static void chooseIncucyte(Window owner, java.nio.file.Path root, java.util.function.Consumer<java.net.URI> selected) {
+        var chooser = new javafx.stage.DirectoryChooser();
+        chooser.setTitle("Open Incucyte archive folder");
+        var initial = initialPlateFolder(root);
+        if (initial != null) chooser.setInitialDirectory(initial.toFile());
+        var choice = chooser.showDialog(owner);
+        if (choice == null) return;
+        var task = new javafx.concurrent.Task<java.util.List<String>>() {
+            @Override protected java.util.List<String> call() throws Exception { return IncucytePlate.plateIds(choice.toPath()); }
+        };
+        task.setOnFailed(event -> error(owner, new java.io.IOException(HcsIntegrity.message(task.getException()), task.getException())));
+        task.setOnSucceeded(event -> {
+            var ids = task.getValue();
+            if (ids.size() == 1) selected.accept(IncucytePlate.location(choice.toPath(), ids.getFirst()));
+            else {
+                var dialog = new javafx.scene.control.ChoiceDialog<>(ids.getFirst(), ids);
+                dialog.initOwner(owner);
+                dialog.setTitle("Incucyte plates");
+                dialog.setHeaderText("Choose a plate from " + choice.getName());
+                dialog.setContentText("Plate ID");
+                windowIcon(dialog);
+                dialog.showAndWait().ifPresent(id -> selected.accept(IncucytePlate.location(choice.toPath(), id)));
+            }
+        });
+        Thread.ofVirtual().start(task);
+    }
+
+    static void plateTimes(javafx.scene.control.ComboBox<Integer> control, HcsPlate plate, int current) {
+        var times = plate == null || plate.incucyte() == null ? java.util.List.<java.time.LocalDateTime>of() : plate.incucyte().times();
+        var formatter = java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm", java.util.Locale.ROOT);
+        control.setConverter(new javafx.util.StringConverter<>() {
+            @Override public String toString(Integer index) {
+                return index == null || index >= times.size() ? "" : "T" + (index + 1) + " · " + times.get(index).format(formatter);
+            }
+            @Override public Integer fromString(String value) { return null; }
+        });
+        control.getItems().setAll(java.util.stream.IntStream.range(0, times.size()).boxed().toList());
+        if (!times.isEmpty()) control.getSelectionModel().select(Math.clamp(current, 0, times.size() - 1));
+        control.setVisible(times.size() > 1);
+        control.setManaged(times.size() > 1);
     }
 
     static void chooseZarr(Window owner, java.nio.file.Path root,

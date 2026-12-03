@@ -40,7 +40,10 @@ public final class HcsQualitySmoke {
         var images = routed.get("IMAGES");
         var zero = images.stream().filter(e -> "B02".equals(e.getMetadata().get(HcsProjects.WELL))).findFirst().orElseThrow();
         check(images.size() == 4 && routed.get("OBJECTS").contains(zero), "empty mask sent to Objects");
-        check(Files.readString(source.resolve("cell-import.json")).contains("Unreadable label layers"), "bad mask recorded by source");
+        var imports = Files.readString(source.resolve("cell-import.json"));
+        check(imports.contains("labels_nuclei") && imports.contains("Unexpected decoded length"), "bad mask recorded by source");
+        check(routed.get("OBJECTS").stream().anyMatch(e -> "A01".equals(e.getMetadata().get(HcsProjects.WELL))),
+                "readable cell and cytoplasm masks survive a damaged nucleus layer");
 
         var report = HcsQuality.entries(List.of(zero), Set.of(zero.getID()), 48, () -> false, (p, m) -> {});
         checkCoverage(report);

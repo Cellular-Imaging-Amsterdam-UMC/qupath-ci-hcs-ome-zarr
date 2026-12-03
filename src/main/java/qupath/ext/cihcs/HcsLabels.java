@@ -36,10 +36,15 @@ final class HcsLabels {
 
     record CellLayers(String cells, String nuclei, String cytoplasm) {
         static CellLayers from(List<String> labels) {
+            var layers = optional(labels);
+            return layers == null || layers.nuclei() == null || layers.cytoplasm() == null ? null : layers;
+        }
+
+        static CellLayers optional(List<String> labels) {
             var cells = find(labels, "cells", "cell");
             var nuclei = find(labels, "nuclei", "nucleus");
             var cytoplasm = find(labels, "cytoplasm");
-            return cells == null || nuclei == null || cytoplasm == null ? null : new CellLayers(cells, nuclei, cytoplasm);
+            return cells == null ? null : new CellLayers(cells, nuclei, cytoplasm);
         }
 
         private static String find(List<String> labels, String... names) {
@@ -109,28 +114,28 @@ final class HcsLabels {
 
     static List<PathObject> cells(HcsImageServer server, CellLayers layers, int z, int t) throws IOException {
         var cellIds = labelPlane(server, layers.cells(), z, t);
-        var nucleusIds = labelPlane(server, layers.nuclei(), z, t);
-        var cytoplasmIds = labelPlane(server, layers.cytoplasm(), z, t);
+        var nucleusIds = layers.nuclei() == null ? null : labelPlane(server, layers.nuclei(), z, t);
+        var cytoplasmIds = layers.cytoplasm() == null ? null : labelPlane(server, layers.cytoplasm(), z, t);
         var owners = new HashMap<Integer, Integer>();
         var cytoplasmAreas = new HashMap<Integer, Long>();
         for (int i = 0; i < cellIds.length; i++) {
-            int cell = cellIds[i], nucleus = nucleusIds[i];
+            int cell = cellIds[i], nucleus = nucleusIds == null ? 0 : nucleusIds[i];
             // Only associate a nucleus when all its pixels fall within the same cell.
             if (nucleus != 0) owners.merge(nucleus, cell, (first, next) -> first.equals(next) ? first : 0);
-            else if (cell != 0 && cytoplasmIds[i] != 0) cytoplasmAreas.merge(cell, 1L, Long::sum);
+            else if (cell != 0 && cytoplasmIds != null && cytoplasmIds[i] != 0) cytoplasmAreas.merge(cell, 1L, Long::sum);
         }
         // Index nuclei by their cell. This also supports plates whose mask IDs do not agree.
-        for (int i = 0; i < nucleusIds.length; i++) nucleusIds[i] = owners.getOrDefault(nucleusIds[i], 0);
+        if (nucleusIds != null) for (int i = 0; i < nucleusIds.length; i++) nucleusIds[i] = owners.getOrDefault(nucleusIds[i], 0);
         var region = request(server, z, t);
         var cellRegions = trace(cellIds, region);
-        var nucleusRegions = trace(nucleusIds, region);
+        var nucleusRegions = nucleusIds == null ? Map.<Integer, ROI>of() : trace(nucleusIds, region);
         var calibration = server.getPixelCalibration();
         var result = new ArrayList<PathObject>();
         for (var entry : cellRegions.entrySet()) {
             int id = entry.getKey();
             var object = identify(PathObjects.createCellObject(entry.getValue(), nucleusRegions.get(id)), COMBINED_CELLS, id);
             var area = cytoplasmAreas.getOrDefault(id, 0L);
-            try (var measurements = object.getMeasurementList()) {
+            if (cytoplasmIds != null) try (var measurements = object.getMeasurementList()) {
                 measurements.put("HCS cytoplasm label area (px^2)", area);
                 if (calibration.hasPixelSizeMicrons())
                     measurements.put("HCS cytoplasm label area (µm^2)",
@@ -189,6 +194,11 @@ final class HcsLabels {
     static boolean alreadyImported(ImageData<?> data, String label, int z, int t) {
         return data.getHierarchy().getDetectionObjects().stream().anyMatch(object ->
                 label.equals(object.getMetadata().get(LABEL_SET)) && object.getROI().getZ() == z && object.getROI().getT() == t);
+    }
+
+    static int importedLabelCount(ImageData<?> data) {
+        return (int) data.getHierarchy().getDetectionObjects().stream()
+                .filter(object -> object.getMetadata().get(LABEL_SET) != null).count();
     }
 
     private static int[] integers(Object raw) throws IOException {

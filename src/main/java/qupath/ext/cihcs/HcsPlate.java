@@ -19,16 +19,17 @@ import java.util.Objects;
 /** Metadata-only representation of a local HCS screen. */
 record HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
                 Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell,
-                Remote remote) {
+                Remote remote, IncucytePlate incucyte) {
     HcsPlate(Path root, String name, List<String> rows, List<String> columns, Map<String, Well> wells,
              Map<Integer, Acquisition> acquisitions, Map<String, HcsOmeXml.Image> omeImages, PicoPlate pico, int fieldsPerWell) {
-        this(root, name, rows, columns, wells, acquisitions, omeImages, pico, fieldsPerWell, null);
+        this(root, name, rows, columns, wells, acquisitions, omeImages, pico, fieldsPerWell, null, null);
     }
 
     record Remote(URI location, HcsPlateProvider provider, Map<String, List<Field>> fields, Map<String, URI> images) {}
 
-    URI location() { return remote == null ? root.toUri() : remote.location(); }
-    String storedLocation() { return remote == null ? root.toString() : location().toASCIIString(); }
+    URI location() { return remote != null ? remote.location() : incucyte == null ? root.toUri() : IncucytePlate.location(root, incucyte.id()); }
+    String storedLocation() { return remote == null && incucyte == null ? root.toString() : location().toASCIIString(); }
+    boolean hasZarrLabels() { return root != null && pico == null && incucyte == null; }
     String sourceLabel() { return remote == null ? root.getFileName().toString() : location().getAuthority(); }
 
     static List<HcsPlateProvider> providers() {
@@ -47,11 +48,16 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
     }
 
     static HcsPlate open(String location) throws IOException {
-        return location.matches("(?is)^https?://.*") ? open(URI.create(location)) : open(Path.of(location));
+        return location.matches("(?is)^(https?|file):/.*") ? open(URI.create(location)) : open(Path.of(location));
     }
 
     static HcsPlate open(URI uri) throws IOException {
-        if ("file".equalsIgnoreCase(uri.getScheme())) return open(Path.of(uri));
+        if ("file".equalsIgnoreCase(uri.getScheme())) {
+            var fragment = uri.getFragment();
+            return fragment != null && fragment.startsWith(IncucytePlate.FRAGMENT)
+                    ? IncucytePlate.open(HcsServerBuilder.root(uri), fragment.substring(IncucytePlate.FRAGMENT.length()))
+                    : open(Path.of(uri));
+        }
         for (var provider : providers()) {
             if (!provider.supports(uri)) continue;
             var plate = provider.open(uri);
@@ -75,12 +81,12 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
             }
             fields.replaceAll((key, items) -> List.copyOf(items));
             return new HcsPlate(null, plate.name(), rows, columns, Collections.unmodifiableMap(wells), Map.of(), Map.of(), null,
-                    fields.values().stream().mapToInt(List::size).max().orElse(0), new Remote(uri, provider, Map.copyOf(fields), Map.copyOf(images)));
+                    fields.values().stream().mapToInt(List::size).max().orElse(0), new Remote(uri, provider, Map.copyOf(fields), Map.copyOf(images)), null);
         }
         throw new IOException("Install CI OMERO and connect to the OMERO server to open this plate.");
     }
 
-    private static String rowLabel(int zeroBased) {
+    static String rowLabel(int zeroBased) {
         var name = new StringBuilder();
         for (int i = zeroBased + 1; i > 0; i = (i - 1) / 26) name.append((char) ('A' + (i - 1) % 26));
         return name.reverse().toString();
@@ -100,6 +106,7 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
 
     static HcsPlate open(Path location) throws IOException {
         var root = location.toRealPath();
+        if (IncucytePlate.isInput(root)) return IncucytePlate.open(root, null);
         if (PicoPlate.isInput(root)) return PicoPlate.open(root);
         try {
             var plate = attributes(root).getAsJsonObject("plate");
@@ -136,6 +143,7 @@ record HcsPlate(Path root, String name, List<String> rows, List<String> columns,
 
     List<Field> fields(Well well) throws IOException {
         if (remote != null) return remote.fields().getOrDefault(well.path(), List.of());
+        if (incucyte != null) return incucyte.fields(well);
         if (pico != null) return pico.fields(well);
         try {
             var meta = attributes(group(root, well.path())).getAsJsonObject("well");

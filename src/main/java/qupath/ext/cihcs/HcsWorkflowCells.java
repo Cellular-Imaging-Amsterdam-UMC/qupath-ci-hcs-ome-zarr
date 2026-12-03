@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.function.BiConsumer;
@@ -23,7 +22,7 @@ final class HcsWorkflowCells {
     private record Report(String imageId, String well, String field, String status, int imported, int existing,
                           String error) {
         static Report failed(ProjectImageEntry<BufferedImage> entry, Exception error) {
-            return of(entry, "Failed", 0, 0, error.getMessage());
+            return of(entry, "Failed", 0, 0, HcsIntegrity.message(error));
         }
 
         static Report of(ProjectImageEntry<BufferedImage> entry, String status, int imported, int existing, String error) {
@@ -31,8 +30,10 @@ final class HcsWorkflowCells {
                     entry.getMetadata().get(HcsProjects.FIELD), status, imported, existing, error);
         }
 
-        boolean hasCoverage() { return imported > 0 || existing > 0 || "No cells".equals(status); }
+        boolean hasCoverage() { return imported > 0 || existing > 0 || "No cells".equals(status) || "Empty label masks".equals(status); }
     }
+
+    private record Traced(String label, ImagePlane plane, List<PathObject> objects) {}
 
     static List<ProjectImageEntry<BufferedImage>> run(QuPathGUI gui, Project<BufferedImage> project,
             List<ProjectImageEntry<BufferedImage>> entries, Path output, String stepId,
@@ -53,10 +54,9 @@ final class HcsWorkflowCells {
                     throw error;
                 } catch (Exception error) {
                     reports.add(Report.failed(entry, error));
-                    throw new IOException("Unable to import HCS cells in " + entry.getImageName() + ": " + error.getMessage(), error);
                 }
             }
-            progress.accept(1.0, objects.size() + " fields checked for QuPath cells");
+            progress.accept(1.0, objects.size() + " fields with segmentation labels");
             return List.copyOf(objects);
         } catch (Exception error) {
             failure = error;
@@ -78,40 +78,71 @@ final class HcsWorkflowCells {
         try (var source = data.getServer()) {
             if (!(source instanceof HcsImageServer server))
                 throw new IOException("The field is no longer backed by the HCS plate.");
-            var existing = HcsLabels.combinedCellCount(data);
+            var existing = HcsLabels.importedLabelCount(data);
             // Apply the effective OME-XML / plate calibration to the reader used for cytoplasm area.
             server.hcsMetadata().updatePixelSize(data);
-            var traced = new LinkedHashMap<ImagePlane, List<PathObject>>();
-            try {
-                var layers = HcsLabels.CellLayers.from(HcsLabels.names(server));
-                if (layers == null) return Report.of(entry, "Missing label layers", 0, existing, null);
-                for (int t = 0; t < server.nTimepoints(); t++) for (int z = 0; z < server.nZSlices(); z++) {
-                    check(cancelled);
-                    if (HcsLabels.alreadyImported(data, HcsLabels.COMBINED_CELLS, z, t)) continue;
-                    var cells = HcsLabels.cells(server, layers, z, t);
-                    if (!cells.isEmpty()) {
-                        if (stepId != null) cells.forEach(cell -> cell.getMetadata().put("CI Workflow step", stepId));
-                        traced.put(ImagePlane.getPlane(z, t), cells);
-                    }
+            var labels = HcsLabels.names(server);
+            if (labels.isEmpty()) return Report.of(entry, "Missing label layers", 0, existing, null);
+            var usable = new ArrayList<String>();
+            var warnings = new ArrayList<String>();
+            for (var label : labels) {
+                check(cancelled);
+                try {
+                    HcsIntegrity.validateLabel(server, label, cancelled);
+                    usable.add(label);
+                } catch (CancellationException error) {
+                    throw error;
+                } catch (IOException | RuntimeException error) {
+                    warnings.add(label + " · " + HcsIntegrity.message(error));
                 }
-            } catch (IOException error) {
-                // Leave the field on Images so plate QC can report damaged data even if masks cannot be imported.
-                return Report.of(entry, "Unreadable label layers", 0, existing, HcsIntegrity.message(error));
             }
-            if (traced.isEmpty()) return Report.of(entry, existing > 0 ? "Already imported" : "No cells", 0, existing, null);
+            var layers = HcsLabels.CellLayers.optional(usable);
+            var traced = new ArrayList<Traced>();
+            boolean cellMaskRead = layers != null && trace(server, data, HcsLabels.COMBINED_CELLS, layers, traced, warnings, cancelled);
+            boolean cells = cellMaskRead && (!traced.isEmpty() || HcsLabels.combinedCellCount(data) > 0);
+            boolean coverage = cellMaskRead;
+            if (!cells) for (var label : usable) {
+                if (layers == null || !label.equals(layers.cells()))
+                    coverage |= trace(server, data, label, null, traced, warnings, cancelled);
+            }
+            var warning = warnings.isEmpty() ? null : String.join("; ", warnings);
+            if (!coverage) return Report.of(entry, "Unreadable label layers", 0, existing, warning);
+            if (traced.isEmpty()) return Report.of(entry, existing > 0 ? "Already imported" : cellMaskRead ? "No cells" : "Empty label masks",
+                    0, existing, warning);
 
             return HcsProjects.onFx(gui, () -> {
                 check(cancelled);
                 var target = currentData(gui, project, entry, data);
-                var oldCount = HcsLabels.combinedCellCount(target);
-                var cells = traced.entrySet().stream()
-                        .filter(plane -> !HcsLabels.alreadyImported(target, HcsLabels.COMBINED_CELLS,
-                                plane.getKey().getZ(), plane.getKey().getT()))
-                        .flatMap(plane -> plane.getValue().stream()).toList();
-                if (cells.isEmpty()) return Report.of(entry, "Already imported", 0, oldCount, null);
-                saveCells(entry, target, cells);
-                return Report.of(entry, "Imported", cells.size(), oldCount, null);
+                var oldCount = HcsLabels.importedLabelCount(target);
+                var objects = traced.stream()
+                        .filter(part -> !HcsLabels.alreadyImported(target, part.label(), part.plane().getZ(), part.plane().getT()))
+                        .flatMap(part -> part.objects().stream()).toList();
+                if (objects.isEmpty()) return Report.of(entry, "Already imported", 0, oldCount, warning);
+                if (stepId != null) objects.forEach(object -> object.getMetadata().put("CI Workflow step", stepId));
+                saveCells(entry, target, objects);
+                return Report.of(entry, cells ? "Imported" : "Imported detections", objects.size(), oldCount, warning);
             });
+        }
+    }
+
+    private static boolean trace(HcsImageServer server, ImageData<BufferedImage> data, String label,
+                                 HcsLabels.CellLayers layers, List<Traced> result, List<String> warnings,
+                                 BooleanSupplier cancelled) {
+        var traced = new ArrayList<Traced>();
+        try {
+            for (int t = 0; t < server.nTimepoints(); t++) for (int z = 0; z < server.nZSlices(); z++) {
+                check(cancelled);
+                if (HcsLabels.alreadyImported(data, label, z, t)) continue;
+                var objects = layers == null ? HcsLabels.objects(server, label, z, t) : HcsLabels.cells(server, layers, z, t);
+                if (!objects.isEmpty()) traced.add(new Traced(label, ImagePlane.getPlane(z, t), objects));
+            }
+            result.addAll(traced);
+            return true;
+        } catch (CancellationException error) {
+            throw error;
+        } catch (IOException | RuntimeException error) {
+            warnings.add(label + " · " + HcsIntegrity.message(error));
+            return false;
         }
     }
 

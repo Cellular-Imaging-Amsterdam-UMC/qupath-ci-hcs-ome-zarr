@@ -4,13 +4,14 @@ import qupath.lib.awt.common.BufferedImageTools;
 import qupath.lib.regions.RegionRequest;
 
 import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 
 final class HcsWellOverview {
-    record Preview(BufferedImage image, int fields) {}
+    record Preview(BufferedImage image, int fields, int missing) {}
     private static final int WELL_PREVIEW_SIZE = 96;
 
     static boolean showAllByDefault(HcsPlate plate) {
@@ -19,22 +20,55 @@ final class HcsWellOverview {
     }
 
     static Preview render(HcsPlate plate, HcsPlate.Well well, boolean all) throws IOException {
+        return render(plate, well, all, -1);
+    }
+
+    static Preview render(HcsPlate plate, HcsPlate.Well well, boolean all, int time) throws IOException {
         var fields = plate.fields(well);
+        if (!all && plate.incucyte() != null && time >= 0) {
+            var sample = fields.stream().filter(field -> plate.incucyte().available(field, time)).findFirst();
+            if (sample.isEmpty()) return new Preview(null, fields.size(), fields.isEmpty() ? 0 : 1);
+            var field = sample.get();
+            try (var server = new HcsImageServer(plate, field)) {
+                return new Preview(pyramidField(server, WELL_PREVIEW_SIZE, time), fields.size(), 0);
+            }
+        }
         int count = all ? fields.size() : Math.min(1, fields.size());
-        if (count == 0) return new Preview(null, 0);
+        if (count == 0) return new Preview(null, 0, 0);
         int columns = all && plate.pico() != null ? plate.pico().acquisition().sitesX() : (int) Math.ceil(Math.sqrt(count));
         int rows = Math.ceilDiv(count, columns);
         int size = Math.max(WELL_PREVIEW_SIZE, Math.max(columns, rows));
         int tile = Math.max(1, size / Math.max(columns, rows));
         var montage = new BufferedImage(columns * tile, rows * tile, BufferedImage.TYPE_INT_RGB);
         var graphics = montage.createGraphics();
+        int missing = 0;
         try {
-            if (plate.pico() == null) {
+            if (plate.remote() != null) {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                String error = null;
+                for (int start = 0; start < count; start += HcsThumbnail.REQUEST_WINDOW) {
+                    checkInterrupted();
+                    var batch = fields.subList(start, Math.min(start + HcsThumbnail.REQUEST_WINDOW, count));
+                    var pending = HcsThumbnail.request(plate, batch);
+                    for (int i = 0; i < batch.size(); i++) {
+                        var preview = HcsThumbnail.preview(pending.get(i), plate, batch.get(i));
+                        if (preview.image() == null) {
+                            missing++;
+                            error = preview.error();
+                        } else draw(graphics, preview.image(), start + i, columns, tile);
+                    }
+                }
+                if (missing == count) throw new IOException(error == null ? "No OMERO thumbnails available." : error);
+            } else if (plate.pico() == null) {
                 for (int i = 0; i < count; i++) {
                     checkInterrupted();
                     try (var field = new HcsImageServer(plate, fields.get(i))) {
-                        var image = zarrField(field, tile);
+                        if (time >= 0 && !field.frameAvailable(time)) { missing++; continue; }
+                        var image = pyramidField(field, tile, time);
                         draw(graphics, image, i, columns, tile);
+                    } catch (IOException error) {
+                        if (plate.incucyte() == null) throw error;
+                        missing++;
                     }
                 }
             } else {
@@ -43,19 +77,20 @@ final class HcsWellOverview {
         } finally {
             graphics.dispose();
         }
-        return new Preview(montage, fields.size());
+        return new Preview(missing == count ? null : montage, fields.size(), missing);
     }
 
-    private static BufferedImage zarrField(HcsImageServer field, int target) throws IOException {
+    private static BufferedImage pyramidField(HcsImageServer field, int target, int time) throws IOException {
         var meta = field.hcsMetadata();
         var levels = field.pixels().resolutions();
         int index = suitableLevel(levels, target);
         var level = levels.get(index);
+        int frame = time < 0 ? meta.t() : time;
         var image = Math.max(level.width(), level.height()) <= 1024
-                ? field.region(index, meta.t(), meta.z(), 0, 0, level.width(), level.height())
+                ? field.region(index, frame, meta.z(), 0, 0, level.width(), level.height())
                 : field.readRegion(RegionRequest.createInstance(field.getPath(),
                         Math.max(field.getWidth(), field.getHeight()) / 1024.0, 0, 0,
-                        field.getWidth(), field.getHeight(), meta.z(), meta.t()));
+                        field.getWidth(), field.getHeight(), meta.z(), frame));
         return colored(image, meta.channels(), target);
     }
 
@@ -94,9 +129,12 @@ final class HcsWellOverview {
     }
 
     private static void draw(Graphics2D graphics, BufferedImage image, int field, int columns, int tile) {
-        int x = field % columns * tile + (tile - image.getWidth()) / 2;
-        int y = field / columns * tile + (tile - image.getHeight()) / 2;
-        graphics.drawImage(image, x, y, null);
+        double scale = Math.min(1, (double) tile / Math.max(image.getWidth(), image.getHeight()));
+        int width = Math.max(1, (int) Math.round(scale * image.getWidth()));
+        int height = Math.max(1, (int) Math.round(scale * image.getHeight()));
+        int x = field % columns * tile + (tile - width) / 2;
+        int y = field / columns * tile + (tile - height) / 2;
+        graphics.drawImage(image, x, y, width, height, null);
     }
 
     private static void checkInterrupted() {

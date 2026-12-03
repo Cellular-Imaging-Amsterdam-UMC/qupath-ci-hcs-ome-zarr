@@ -6,11 +6,13 @@ import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.control.Slider;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.ZoomEvent;
 import javafx.scene.layout.Pane;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.prefs.PathPrefs;
@@ -35,7 +37,35 @@ final class HcsInlinePreview implements AutoCloseable {
         badge.setMouseTransparent(true);
         StackPane.setAlignment(badge, Pos.TOP_LEFT);
         StackPane.setMargin(badge, new Insets(10));
-        layer = new StackPane(view, badge);
+        var frames = new Slider();
+        frames.setId("ci-hcs-preview-time");
+        frames.setAccessibleText("Preview time point");
+        frames.setMin(0);
+        frames.setBlockIncrement(1);
+        frames.setPrefWidth(218);
+        var timeLabel = new Label();
+        var navigation = new HBox(8, timeLabel, frames);
+        navigation.getStyleClass().add("ci-hcs-preview-badge");
+        navigation.setAlignment(Pos.CENTER);
+        navigation.setMaxSize(javafx.scene.layout.Region.USE_PREF_SIZE, javafx.scene.layout.Region.USE_PREF_SIZE);
+        navigation.setVisible(false);
+        StackPane.setAlignment(navigation, Pos.BOTTOM_CENTER);
+        StackPane.setMargin(navigation, new Insets(10));
+        viewer.imageDataProperty().addListener((obs, previous, next) -> {
+            int count = next == null ? 0 : next.getServer().nTimepoints();
+            frames.setMax(Math.max(0, count - 1));
+            frames.setValue(viewer.getTPosition());
+            navigation.setVisible(count > 1);
+            updateTimeLabel(timeLabel);
+        });
+        frames.valueProperty().addListener((obs, previous, next) -> {
+            if (viewer.hasServer()) viewer.setTPosition((int) Math.round(next.doubleValue()));
+        });
+        viewer.tPositionProperty().addListener((obs, previous, next) -> {
+            frames.setValue(next.doubleValue());
+            updateTimeLabel(timeLabel);
+        });
+        layer = new StackPane(view, badge, navigation);
         layer.setId("ci-hcs-inline-preview");
         HcsUi.style(layer);
         layer.setManaged(false);
@@ -55,6 +85,19 @@ final class HcsInlinePreview implements AutoCloseable {
     }
 
     QuPathViewer viewer() { return viewer; }
+
+    private void updateTimeLabel(Label label) {
+        if (!viewer.hasServer()) return;
+        var server = viewer.getServer();
+        int time = viewer.getTPosition();
+        var text = "T " + (time + 1) + " / " + server.nTimepoints();
+        if (server instanceof HcsImageServer hcs && hcs.plate().incucyte() != null && time < server.nTimepoints()) {
+            var date = hcs.plate().incucyte().times().get(time);
+            text += " · " + date.format(java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm", java.util.Locale.ROOT));
+            if (!hcs.frameAvailable(time)) text += " · no image";
+        }
+        label.setText(text);
+    }
     void top() {
         layer.toFront();
         viewer.getView().requestFocus();

@@ -96,7 +96,7 @@ try {
         assert zarr.lookup('.text').text == 'Open OME-Zarr'
         assert pico.lookup('.text').text == 'Open PICO experiment.db'
         def extension = gui.getMenu('Extensions>CI HCS', false)
-        assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db', 'HCS Plate Quality…']
+        assert extension.items*.text == ['Open OME-Zarr', 'Open PICO experiment.db', 'Open Incucyte', 'HCS Plate Quality…']
         javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(plates.snapshot(null, null), null),
                 'png', root.resolve('hcs-open-layout.png').toFile())
     }
@@ -156,7 +156,7 @@ try {
             def point = view.localToScene(view.width * 0.54, view.height * 0.44)
             def local = grid.sceneToLocal(point)
             def event = new ScrollEvent(ScrollEvent.SCROLL, point.x, point.y, point.x, point.y,
-                    false, true, false, false, false, false, 0d, 40d, 0d, 40d,
+                    false, false, false, false, false, false, 0d, 40d, 0d, 40d,
                     ScrollEvent.HorizontalTextScrollUnits.NONE, 0d, ScrollEvent.VerticalTextScrollUnits.NONE,
                     0d, 0, new PickResult(view, point.x, point.y))
             Event.fireEvent(view, event)
@@ -172,6 +172,29 @@ try {
             onFx {
                 def geometry = overviewGeometry(map)
                 geometry.scale > shrunk.scale * 1.9 && !geometry.fits
+            }
+        }
+        def fixedPoint = onFx {
+            def scroll = map.scene.lookup('#ci-hcs-overview-scroll')
+            def view = scroll.lookup('.viewport')
+            def grid = map.scene.lookup('#ci-hcs-overview-grid')
+            def point = view.localToScene(view.width * 0.52, view.height * 0.54)
+            [scene: point, plate: grid.sceneToLocal(point)]
+        }
+        12.times { tick ->
+            onFx {
+                def view = map.scene.lookup('#ci-hcs-overview-scroll').lookup('.viewport')
+                def point = fixedPoint.scene
+                double delta = tick % 2 == 0 ? 40d : -40d
+                Event.fireEvent(view, new ScrollEvent(ScrollEvent.SCROLL, point.x, point.y, point.x, point.y,
+                        false, false, false, false, false, false, 0d, delta, 0d, delta,
+                        ScrollEvent.HorizontalTextScrollUnits.NONE, 0d, ScrollEvent.VerticalTextScrollUnits.NONE,
+                        0d, 0, new PickResult(view, point.x, point.y)))
+            }
+            Thread.sleep(25)
+            onFx {
+                def grid = map.scene.lookup('#ci-hcs-overview-grid')
+                assert grid.localToScene(fixedPoint.plate).distance(fixedPoint.scene) < 3
             }
         }
         onFx {
@@ -471,7 +494,7 @@ try {
         well.fire()
         second.fire()
         assert well.selected && second.selected
-        def auto = control(pane, '.check-box', 'Import QuPath cells')
+        def auto = pane.lookup('#ci-hcs-import-labels')
         assert auto && !auto.selected
         auto.fire()
         control(pane, '.radio-button', 'Assign content').fire()
@@ -544,7 +567,7 @@ try {
             onFx {
                 def web = window.scene.lookup('.web-view')
                 web && web.engine.executeScript(
-                        "document.querySelectorAll('#map td').length > 0 && document.querySelectorAll('.plot svg').length == 2 && document.getElementById('coverage').textContent.includes('fields')")
+                        "document.querySelectorAll('#map td').length > 0 && !!document.querySelector('#rows svg') && !!document.querySelector('#columns svg') && (document.getElementById('timeline-panel').hidden || !!document.querySelector('#timeline svg')) && document.getElementById('coverage').textContent.includes('fields')")
             }
         }
         onFx { window.close() }

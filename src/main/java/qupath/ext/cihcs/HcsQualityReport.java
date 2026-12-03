@@ -24,6 +24,14 @@ final class HcsQualityReport {
             row.addAll(List.of(field.field(), field.content(), field.objectCoverage()));
             return row;
         }, List.of("Field", "Well content", "Object coverage"));
+        var frames = report.fields().stream().flatMap(field -> field.timepoints().stream().map(time -> new Frame(field, time))).toList();
+        if (!frames.isEmpty()) metrics(output.resolve("timepoints.csv"), frames, frame -> frame.time().metrics(), frame -> {
+            var row = position(frame.field().position());
+            row.add(frame.field().field());
+            row.add(frame.time().index());
+            row.add(frame.time().seconds());
+            return row;
+        }, List.of("Field", "Time point (1-based)", "Elapsed seconds"));
         metrics(output.resolve("wells.csv"), report.wells(), HcsQuality.Well::metrics, well -> {
             var row = position(well.position());
             row.addAll(List.of(well.fields(), well.objectFields(), well.content()));
@@ -41,10 +49,14 @@ final class HcsQualityReport {
             if (stream == null) throw new IOException("The HCS quality report template is missing.");
             var template = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
             var json = new GsonBuilder().create().toJson(report);
-            Files.writeString(path, template.replace("%%PATCH%%", Integer.toString(patch)).replace("%%REPORT%%", json));
+            var timeLink = frames.isEmpty() ? "" : "<a href=\"timepoints.csv\">Time-point CSV</a>";
+            Files.writeString(path, template.replace("%%PATCH%%", Integer.toString(patch)).replace("%%REPORT%%", json)
+                    .replace("%%TIME_LINK%%", timeLink));
         }
         return path;
     }
+
+    private record Frame(HcsQuality.Field field, HcsQuality.TimePoint time) {}
 
     private static ArrayList<Object> position(HcsQuality.Position p) {
         return new ArrayList<>(List.of(p.source(), p.plate(), p.well(), p.row(), p.column()));

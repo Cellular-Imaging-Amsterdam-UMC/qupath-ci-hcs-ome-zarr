@@ -7,6 +7,7 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /** Optional remote plate source. The provider owns authentication and image transport. */
@@ -20,4 +21,9 @@ public interface HcsPlateProvider {
     void choose(Window owner, Consumer<URI> selected);
     Plate open(URI plate) throws IOException;
     ImageServer<BufferedImage> openImage(URI image) throws IOException;
+
+    /** A display thumbnail from the remote server, or null when the provider has no thumbnail service. */
+    default CompletableFuture<BufferedImage> thumbnail(URI image) {
+        return CompletableFuture.completedFuture(null);
+    }
 }

@@ -35,10 +35,31 @@ final class HcsImageMetadata {
         this.plate = plate.location();
         ome = plate.omeImages().get(field.path());
         var pico = plate.pico();
+        var incucyte = plate.incucyte();
         var remote = pyramid instanceof HcsRemotePixels value ? value : null;
-        source = remote != null ? "OMERO" : pico == null ? "OME-NGFF" : "ImageXpress Pico";
+        source = remote != null ? "OMERO" : incucyte != null ? "Incucyte" : pico == null ? "OME-NGFF" : "ImageXpress Pico";
         objective = remote != null ? remote.server.getMetadata().getMagnification()
+                : incucyte != null ? incucyte.magnification()
                 : pico != null ? pico.acquisition().objective() : ome != null ? ome.magnification() : Double.NaN;
+        if (pyramid instanceof IncucytePixels pixels) {
+            channels = incucyte.channels().stream().map(code -> {
+                var name = switch (code) { case "PH" -> "Phase contrast"; case "C1" -> "Green"; case "C2" -> "Red"; default -> code; };
+                int color = switch (code) { case "C1" -> 0x00ff00; case "C2" -> 0xff0000; default -> 0xffffff; };
+                return new Channel(ImageChannel.getInstance(name, color), !code.equals("PH") || incucyte.channels().size() == 1,
+                        Double.NaN, Double.NaN, false);
+            }).toList();
+            var fields = new LinkedHashMap<String, String>();
+            fields.put("Incucyte plate ID", incucyte.id());
+            fields.put("Incucyte acquisition start", incucyte.times().getFirst().toString());
+            var condition = incucyte.condition(field.well().id());
+            if (condition != null) fields.put("Incucyte plate map condition", condition);
+            var missing = pixels.missing();
+            if (!missing.isEmpty()) fields.put("Incucyte missing planes", String.join(", ", missing));
+            details = Map.copyOf(fields);
+            z = 0;
+            t = IntStream.range(0, pixels.size("t")).filter(pixels::available).findFirst().orElse(0);
+            return;
+        }
         if (remote != null) {
             channels = remote.server.getMetadata().getChannels().stream()
                     .map(channel -> new Channel(channel, true, Double.NaN, Double.NaN, false)).toList();
@@ -123,7 +144,13 @@ final class HcsImageMetadata {
         var zSpacing = finite(ome == null ? Double.NaN : ome.z(), pyramid.physical("z", false));
         if (pyramid.size("z") > 1 && zSpacing > 0) metadata.zSpacingMicrons(zSpacing);
         var interval = finite(ome == null ? Double.NaN : ome.interval(), pyramid.physical("t", true));
-        if (pyramid.size("t") > 1 && interval > 0)
+        if (pyramid instanceof IncucytePixels pixels && pixels.size("t") > 1)
+            metadata.timepoints(TimeUnit.SECONDS, pixels.seconds());
+        else if (pyramid instanceof HcsRemotePixels remote && pyramid.size("t") > 1
+                && remote.server.getPixelCalibration().nTimepoints() == pyramid.size("t")) {
+            var calibration = remote.server.getPixelCalibration();
+            metadata.timepoints(calibration.getTimeUnit(), IntStream.range(0, pyramid.size("t")).mapToDouble(calibration::getTimepoint).toArray());
+        } else if (pyramid.size("t") > 1 && interval > 0)
             metadata.timepoints(TimeUnit.SECONDS, IntStream.range(0, pyramid.size("t")).mapToDouble(i -> i * interval).toArray());
         if (objective > 0) metadata.magnification(objective);
     }

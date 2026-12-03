@@ -26,7 +26,8 @@ import java.util.function.ToIntFunction;
 final class HcsQuality {
     record Position(String source, String plate, String well, int row, int column, int rows, int columns) {}
     record Field(Position position, String field, String imageId, String content, boolean objectCoverage,
-                 Map<String, Double> metrics) {}
+                 Map<String, Double> metrics, List<TimePoint> timepoints) {}
+    record TimePoint(int index, Double seconds, Map<String, Double> metrics) {}
     record Well(Position position, int fields, int objectFields, String content, Map<String, Double> metrics) {}
     record Gradient(String source, String plate, String scope, String metric, int wells, Double rowSlope,
                     Double columnSlope, Double rowR, Double columnR, Double edgeDifference, Double cvPercent) {}
@@ -51,7 +52,7 @@ final class HcsQuality {
             check(cancelled);
             var builder = plateField(entry);
             if (builder != null) {
-                var fields = inputs.computeIfAbsent(builder.getURI(), key -> new LinkedHashMap<>());
+                var fields = inputs.computeIfAbsent(HcsServerBuilder.plateLocation(builder), key -> new LinkedHashMap<>());
                 fields.merge(builder.getArgs()[1], entry, (first, next) -> objectIds.contains(next.getID()) ? next : first);
             } else {
                 missing.add(entry.getImageName() + " · no HCS plate position");
@@ -80,8 +81,7 @@ final class HcsQuality {
     static DefaultImageServerBuilder<?> plateField(ProjectImageEntry<BufferedImage> entry) {
         if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder
                 && builder.getURI() != null
-                && builder.getArgs() != null && builder.getArgs().length == 2
-                && HcsServerBuilder.FIELD_ARG.equals(builder.getArgs()[0])) return builder;
+                && HcsServerBuilder.hasFieldArgs(builder.getArgs())) return builder;
         return null;
     }
 
@@ -143,8 +143,9 @@ final class HcsQuality {
         var label = field.label(plate);
         String warning = null;
         try {
-            if (plate.pico() == null && plate.remote() == null) HcsIntegrity.validateZarr(plate, field, cancelled);
+            if (plate.hasZarrLabels()) HcsIntegrity.validateZarr(plate, field, cancelled);
             try (var server = new HcsImageServer(plate, field)) {
+                if (server.pixels() instanceof IncucytePixels incucyte) incucyte.validate(cancelled);
                 if (server.pixels() instanceof PicoPixels pico) pico.validate(cancelled);
                 if (server.pixels() instanceof HcsRemotePixels remote) remote.validate(cancelled);
                 if (!measureField) return new Outcome(null, null, null);
@@ -186,42 +187,57 @@ final class HcsQuality {
                                  PathObjectHierarchy hierarchy, int patch, BooleanSupplier cancelled) throws IOException {
         var metrics = new LinkedHashMap<String, Double>();
         int n = server.nChannels(), width = Math.min(server.getWidth(), patch), height = Math.min(server.getHeight(), patch);
-        var stats = new Stats[n];
-        Arrays.setAll(stats, band -> new Stats());
         double ceiling = saturationCeiling(server);
         var x = locations(server.getWidth(), width);
         var y = locations(server.getHeight(), height);
-        for (int j = 0; j < y.length; j++) for (int i = 0; i < x.length; i++) {
-            check(cancelled);
-            var raster = server.region(0, server.hcsMetadata().t(), server.hcsMetadata().z(),
-                    x[i], y[j], width, height).getRaster();
-            for (int band = 0; band < n; band++)
-                stats[band].add(raster, band, ceiling, i, j, x.length, y.length);
-        }
-        for (int band = 0; band < n; band++) {
-            var name = "Ch " + (band + 1) + " " + server.getChannel(band).getName();
-            stats[band].write(metrics, name, ceiling);
-        }
-
-        if (hierarchy != null) {
-            var detections = hierarchy.getDetectionObjects();
-            var cells = detections.stream().filter(PathObject::isCell).toList();
-            var annotations = hierarchy.getAnnotationObjects();
-            metrics.put("Cells", (double) cells.size());
-            metrics.put("Other detections", (double) (detections.size() - cells.size()));
-            metrics.put("Annotations", (double) annotations.size());
-            var areas = cells.stream().filter(object -> object.hasROI() && object.getROI().isArea())
-                    .mapToDouble(object -> object.getROI().getArea()).toArray();
-            if (areas.length > 0) {
-                var calibration = server.getPixelCalibration();
-                if (calibration.hasPixelSizeMicrons())
-                    metrics.put("Median cell area (µm²)", median(areas)
-                            * calibration.getPixelWidthMicrons() * calibration.getPixelHeightMicrons());
-                else metrics.put("Median cell area (px²)", median(areas));
+        var frames = new ArrayList<TimePoint>();
+        var means = new LinkedHashMap<String, java.util.DoubleSummaryStatistics>();
+        var calibration = server.getPixelCalibration();
+        for (int t = 0; t < server.nTimepoints(); t++) {
+            var stats = new Stats[n];
+            Arrays.setAll(stats, band -> new Stats());
+            for (int j = 0; j < y.length; j++) for (int i = 0; i < x.length; i++) {
+                check(cancelled);
+                var raster = server.region(0, t, server.hcsMetadata().z(), x[i], y[j], width, height).getRaster();
+                for (int band = 0; band < n; band++) stats[band].add(raster, band, ceiling, i, j, x.length, y.length);
+            }
+            var temporal = new LinkedHashMap<String, Double>();
+            for (int band = 0; band < n; band++) {
+                var name = "Ch " + (band + 1) + " " + server.getChannel(band).getName();
+                stats[band].write(temporal, name, ceiling);
+            }
+            temporal.values().removeIf(value -> !Double.isFinite(value));
+            temporal.forEach((name, value) -> means.computeIfAbsent(name, key -> new java.util.DoubleSummaryStatistics()).accept(value));
+            if (server.nTimepoints() > 1) {
+                if (hierarchy != null) objectMetrics(server, hierarchy, temporal, t);
+                double seconds = calibration.nTimepoints() > t
+                        ? calibration.getTimepoint(t) * calibration.getTimeUnit().toNanos(1) / 1e9 : Double.NaN;
+                frames.add(new TimePoint(t + 1, Double.isFinite(seconds) ? seconds : null, temporal));
             }
         }
-        metrics.values().removeIf(value -> !Double.isFinite(value));
-        return new Field(position, field, imageId, content, hierarchy != null, metrics);
+        means.forEach((name, values) -> metrics.put(name, values.getAverage()));
+        if (hierarchy != null) objectMetrics(server, hierarchy, metrics, -1);
+        return new Field(position, field, imageId, content, hierarchy != null, metrics, List.copyOf(frames));
+    }
+
+    private static void objectMetrics(HcsImageServer server, PathObjectHierarchy hierarchy, Map<String, Double> metrics, int time) {
+        var detections = hierarchy.getDetectionObjects().stream()
+                .filter(object -> time < 0 || object.hasROI() && object.getROI().getT() == time).toList();
+        var cells = detections.stream().filter(PathObject::isCell).toList();
+        long annotations = hierarchy.getAnnotationObjects().stream()
+                .filter(object -> time < 0 || object.hasROI() && object.getROI().getT() == time).count();
+        metrics.put("Cells", (double) cells.size());
+        metrics.put("Other detections", (double) (detections.size() - cells.size()));
+        metrics.put("Annotations", (double) annotations);
+        var areas = cells.stream().filter(object -> object.hasROI() && object.getROI().isArea())
+                .mapToDouble(object -> object.getROI().getArea()).toArray();
+        if (areas.length > 0) {
+            var calibration = server.getPixelCalibration();
+            if (calibration.hasPixelSizeMicrons())
+                metrics.put("Median cell area (µm²)", median(areas)
+                        * calibration.getPixelWidthMicrons() * calibration.getPixelHeightMicrons());
+            else metrics.put("Median cell area (px²)", median(areas));
+        }
     }
 
     private static int[] locations(int extent, int patch) {

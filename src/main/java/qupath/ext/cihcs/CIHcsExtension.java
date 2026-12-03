@@ -49,7 +49,13 @@ public final class CIHcsExtension implements QuPathExtension {
         });
         var quality = new MenuItem("HCS Plate Quality…", HcsUi.icon("plate", 18));
         quality.setOnAction(event -> browser.showQuality());
-        menu.getItems().addAll(open, experiment, quality);
+        var incucyte = new MenuItem(HcsUi.OPEN_INCUCYTE, HcsUi.icon("open", 18));
+        incucyte.setOnAction(event -> {
+            gui.showAnalysisPaneProperty().set(true);
+            tabs.getSelectionModel().select(tab);
+            browser.chooseIncucyte();
+        });
+        menu.getItems().addAll(open, experiment, incucyte, quality);
     }
 
     static HcsPlate selectedPlate(QuPathGUI gui) {

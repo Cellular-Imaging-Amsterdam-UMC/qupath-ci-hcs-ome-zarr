@@ -16,6 +16,18 @@ import java.util.function.BooleanSupplier;
 
 /** Reads the stored pixels without depending on the sample regions used for QC metrics. */
 final class HcsIntegrity {
+    static void validateSource(HcsImageServer server, BooleanSupplier cancelled) throws IOException {
+        check(cancelled);
+        if (server.pixels() instanceof IncucytePixels incucyte) incucyte.validate(cancelled);
+        else if (server.pixels() instanceof PicoPixels pico) pico.validate(cancelled);
+        else if (server.pixels() instanceof HcsRemotePixels) server.contrastSample();
+        else validateGroup(server.group(), "Image", cancelled);
+    }
+
+    static void validateLabel(HcsImageServer server, String label, BooleanSupplier cancelled) throws IOException {
+        validateGroup(HcsPlate.group(server.group(), "labels/" + label), "Label " + label, cancelled);
+    }
+
     static void validateZarr(HcsPlate plate, HcsPlate.Field field, BooleanSupplier cancelled) throws IOException {
         var image = HcsPlate.group(plate.root(), field.path());
         try {

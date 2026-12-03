@@ -14,14 +14,16 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.muted{color:#c3d6d
 dl{line-height:1.55}dt{font-weight:600;margin-top:12px}dd{margin:2px 0 0}
 </style>
 <body>
-<header><h1>HCS Plate Quality</h1><nav><a href="fields.csv">Field CSV</a><a href="wells.csv">Well CSV</a><a href="gradients.csv">Gradient CSV</a></nav></header>
+<header><h1>HCS Plate Quality</h1><nav><a href="fields.csv">Field CSV</a><a href="wells.csv">Well CSV</a><a href="gradients.csv">Gradient CSV</a>%%TIME_LINK%%</nav></header>
 <p id="coverage"></p>
 <section class="panel"><h2>Plate data validation</h2><p id="validation"></p>
 <details id="omissions" open><summary>Skipped fields and validation notes</summary><pre></pre></details></section>
 <div class="controls"><label>Plate <select id="plate"></select></label><label>Metric <select id="metric"></select></label></div>
 <section class="panel"><h2>Well heatmap</h2><p id="metric-description"></p><p id="stat" class="muted"></p><div id="map" class="heatmap"></div></section>
+<p class="muted">For time series, image metrics in the heatmap use the mean of the per-time-point field values. Object totals cover the saved hierarchy. The time-point CSV reports each frame separately.</p>
 <div class="plots"><section class="panel plot"><h2>Mean by row</h2><div id="rows"></div></section>
 <section class="panel plot"><h2>Mean by column</h2><div id="columns"></div></section></div>
+<section class="panel plot" id="timeline-panel" hidden><h2>Mean by time point</h2><p id="timeline-axis" class="muted"></p><div id="timeline"></div></section>
 <section class="panel"><h2>Spatial quality summary</h2><div id="gradient"></div>
 <dl>
 <dt>Row and column slopes</dt><dd>Separate straight-line fits to the individual well values using their physical row or column indices. Each slope is the change in metric units per row or column. Positive slopes increase toward higher indices. The line charts show the mean of the available well values at each row or column.</dd>
@@ -31,7 +33,7 @@ dl{line-height:1.55}dt{font-weight:600;margin-top:12px}dd{margin:2px 0 0}
 <dt>All sampled wells and CTL wells</dt><dd>All sampled wells include every well with a value for the metric. A separate control fit is shown for a proper subset with at least three eligible wells marked CTL. A spatial trend can reflect experimental layout, acquisition or sample quality.</dd>
 </dl></section>
 <section class="panel"><h2>How metrics are calculated</h2>
-<p>QC samples up to nine %%PATCH%% × %%PATCH%% patches on each field’s default Z/T plane at full resolution. The integrity check reads across the plate’s available image and label data separately. Well values are medians of available field values, except for the total cell count. Blank wells or values have no measurement. A valid empty cell mask has a cell count of zero in object QC and has no cell area.</p>
+<p>QC samples up to nine %%PATCH%% × %%PATCH%% patches on the default Z slice of each time point at full resolution. The integrity check reads across the plate’s available image and label data separately. Well values are medians of available field values, except for the total cell count. Blank wells or values have no measurement. A valid empty cell mask has a cell count of zero in object QC and has no cell area.</p>
 <dl id="metric-guide"></dl></section>
 <script id="data" type="application/json">%%REPORT%%</script>
 <script>
@@ -77,6 +79,7 @@ function draw(){
  const values=observed.map(w=>w.metrics[key]); const lo=Math.min(...values), hi=Math.max(...values);
  byId('stat').textContent=values.length?'Range '+format(lo)+' to '+format(hi)+' · '+values.length+' wells with values':'No values for this metric.';
  plot('rows',observed,key,'row');plot('columns',observed,key,'column');
+ timeline(fields,key);
  if(!values.length)return;
  const p=wells[0].position;
  const positions=new Map(observed.map(w=>[w.position.row+','+w.position.column,w]));
@@ -107,6 +110,23 @@ function plot(id,wells,key,axis){
  const points=new Map();
  for(const w of wells){const coord=w.position[axis], a=points.get(coord)||[0,0];a[0]+=w.metrics[key];a[1]++;points.set(coord,a);}
  const data=[...points].sort((a,b)=>a[0]-b[0]).map(([i,v])=>[i,v[0]/v[1]]);
+ plotSeries(id,data);
+}
+function timeline(fields,key){
+ const name=key==='Cells / measured field'||key==='Cells in measured fields'?'Cells':key;
+ const frames=fields.flatMap(field=>(field.timepoints||[]).filter(frame=>Number.isFinite(frame.metrics[name])));
+ byId('timeline-panel').hidden=!frames.length;
+ if(!frames.length)return;
+ const calibrated=frames.every(frame=>Number.isFinite(frame.seconds));
+ const points=new Map();
+ for(const frame of frames){
+  const time=calibrated?frame.seconds/3600:frame.index;
+  const sum=points.get(time)||[0,0];sum[0]+=frame.metrics[name];sum[1]++;points.set(time,sum);
+ }
+ byId('timeline-axis').textContent='Mean of measured fields · '+(calibrated?'Elapsed hours':'Time-point index');
+ plotSeries('timeline',[...points].sort((a,b)=>a[0]-b[0]).map(([time,sum])=>[time,sum[0]/sum[1]]));
+}
+function plotSeries(id,data){
  const root=byId(id);root.replaceChildren(); if(!data.length){root.textContent='No values';return;}
  const ns='http://www.w3.org/2000/svg', svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 500 170');
  const elt=(name,attrs,text)=>{const e=document.createElementNS(ns,name);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,v);if(text)e.textContent=text;svg.append(e);};
@@ -117,7 +137,7 @@ function plot(id,wells,key,axis){
  elt('polyline',{points:data.map(([i,v])=>x(i)+','+y(v)).join(' '),stroke:'#77dcc4','stroke-width':3,fill:'none'});
  for(const [i,v] of data)elt('circle',{cx:x(i),cy:y(v),r:3,fill:'#b1f5df'});
  elt('text',{x:2,y:24},format(hi));elt('text',{x:2,y:140},format(lo));
- elt('text',{x:48,y:162},String(data[0][0]));elt('text',{x:470,y:162},String(data.at(-1)[0]));root.append(svg);
+ elt('text',{x:48,y:162},format(data[0][0]));elt('text',{x:478,y:162,'text-anchor':'end'},format(data.at(-1)[0]));root.append(svg);
 }
 const omissions=byId('omissions');
 omissions.hidden=!report.omissions.length;

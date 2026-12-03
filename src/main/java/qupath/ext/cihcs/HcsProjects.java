@@ -25,24 +25,22 @@ final class HcsProjects {
     static final String WELL = "HCS well";
     static final String PLATE = "HCS plate";
     static final String CONTENT = "HCS well content";
+    static final String PLATE_SOURCE = "HCS plate source";
+    static final String REPLICATE = "HCS replicate";
 
     static List<ProjectImageEntry<BufferedImage>> add(QuPathGUI gui, Project<BufferedImage> project,
-            HcsSelection.Plan plan, ImageType type, BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
+            HcsSelection.Plan plan, ImageType type, int replicate, BooleanSupplier cancelled,
+            BiConsumer<HcsPlate.Field, String> skipped) throws Exception {
         var plate = plan.plate();
         return onFx(gui, () -> {
             if (gui != null && (gui.getProject() != project || gui.isReadOnly()))
                 throw new IllegalStateException("Select the writable project before adding HCS images.");
             var existing = fields(project, plate);
-            if (gui != null && plan.picks().stream().anyMatch(pick -> pick.content() != null)) {
-                var wanted = new java.util.HashSet<ProjectImageEntry<BufferedImage>>();
-                for (var pick : plan.picks()) {
-                    var entry = existing.get(pick.field().path());
-                    if (entry != null) wanted.add(entry);
-                }
+            var unsaved = new java.util.HashSet<ProjectImageEntry<BufferedImage>>();
+            if (gui != null) {
                 for (var viewer : gui.getAllViewers()) {
                     var data = viewer.getImageData();
-                    if (data != null && data.isChanged() && wanted.contains(project.getEntry(data)))
-                        throw new IOException("Save the open HCS image before running the workflow.");
+                    if (data != null && data.isChanged()) unsaved.add(project.getEntry(data));
                 }
             }
             var result = new ArrayList<ProjectImageEntry<BufferedImage>>();
@@ -53,23 +51,36 @@ final class HcsProjects {
                     if (cancelled.getAsBoolean()) throw new CancellationException("HCS selection cancelled.");
                     var field = pick.field();
                     var entry = existing.get(field.path());
+                    if (entry != null && unsaved.contains(entry)) {
+                        skipped.accept(field, "The open project image has unsaved changes.");
+                        continue;
+                    }
                     if (entry == null) {
+                        ImageData<BufferedImage> data;
+                        java.util.Map<String, String> details;
+                        try (var server = new HcsImageServer(plate, field)) {
+                            details = server.hcsMetadata().details();
+                            data = server.createImageData(type);
+                        } catch (CancellationException error) {
+                            throw error;
+                        } catch (IOException | RuntimeException error) {
+                            skipped.accept(field, HcsIntegrity.message(error));
+                            continue;
+                        }
                         entry = project.addImage(HcsServerBuilder.builder(plate, field));
                         added.add(entry);
                         entry.setImageName(field.label(plate));
                         existing.put(field.path(), entry);
-                        try (var server = new HcsImageServer(plate, field)) {
-                            entry.getMetadata().putAll(server.hcsMetadata().details());
-                            entry.saveImageData(server.createImageData(type));
-                        }
+                        entry.getMetadata().putAll(details);
+                        entry.saveImageData(data);
                     } else {
                         earlierMetadata.putIfAbsent(entry, new HashMap<>(entry.getMetadata()));
                     }
                     var metadata = entry.getMetadata();
                     identify(entry, plate, field);
+                    metadata.put(REPLICATE, Integer.toString(replicate));
                     if (pick.content() != null) metadata.put(CONTENT, pick.content());
                     result.add(entry);
-                    progress.accept((double) result.size() / plan.picks().size(), "Adding images from " + field.well().id());
                 }
                 if (cancelled.getAsBoolean()) throw new CancellationException("HCS selection cancelled.");
                 project.syncChanges();
@@ -95,10 +106,10 @@ final class HcsProjects {
         var existing = new HashMap<String, ProjectImageEntry<BufferedImage>>();
         var plateUri = plate.location();
         for (var entry : project.getImageList()) {
-            if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder && plateUri.equals(builder.getURI())) {
+            if (entry.getServerBuilder() instanceof DefaultImageServerBuilder<?> builder && builder.getURI() != null
+                    && HcsServerBuilder.hasFieldArgs(builder.getArgs()) && plateUri.equals(HcsServerBuilder.plateLocation(builder))) {
                 var args = builder.getArgs();
-                if (args != null && args.length == 2 && HcsServerBuilder.FIELD_ARG.equals(args[0]))
-                    existing.putIfAbsent(args[1], entry);
+                existing.putIfAbsent(args[1], entry);
             }
         }
         return existing;
@@ -133,6 +144,7 @@ final class HcsProjects {
         metadata.put(FIELD, field.path());
         metadata.put(WELL, field.well().id());
         metadata.put(PLATE, plate.name());
+        metadata.put(PLATE_SOURCE, plate.storedLocation());
     }
 
     static <T> T onFx(QuPathGUI gui, Callable<T> action) throws Exception {

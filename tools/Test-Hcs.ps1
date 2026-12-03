@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$LabeledPlate,
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$WorkflowJar,
-    [string]$PicoExamples
+    [string]$PicoExamples,
+    [string]$IncucyteArchive
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $Standalone).Path
@@ -35,6 +36,19 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.HcsQualitySmoke $qualityFixture $work
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+& (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsReplicatesSmoke.java')
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.HcsReplicatesSmoke $fixture $work
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+if ($IncucyteArchive) {
+    $archive = (Resolve-Path -LiteralPath $IncucyteArchive).Path
+    & (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'IncucyteSmoke.java')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.IncucyteSmoke $archive $work
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 if ($PicoExamples) {
     $examples = (Resolve-Path -LiteralPath $PicoExamples).Path

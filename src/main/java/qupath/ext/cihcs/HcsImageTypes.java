@@ -21,6 +21,11 @@ final class HcsImageTypes {
         return parse(PathPrefs.getUserPreferences().get(key("ci-hcs-type-", plate), ImageType.FLUORESCENCE.name()));
     }
 
+    static ImageType preferred(HcsPlate plate) {
+        if (plate.incucyte() == null || !plate.incucyte().channels().equals(List.of("PH"))) return preferred(plate.location());
+        return parse(PathPrefs.getUserPreferences().get(key("ci-hcs-type-", plate.location()), ImageType.OTHER.name()));
+    }
+
     static ImageType compatible(ImageType type, int channels) {
         return type.name().startsWith("BRIGHTFIELD") && channels != 3 ? ImageType.OTHER : type;
     }
@@ -40,13 +45,14 @@ final class HcsImageTypes {
     }
 
     static Optional<ImageType> choose(Window owner, HcsPlate plate, List<ImageType> options) {
-        var previous = preferred(plate.location());
+        var previous = preferred(plate);
         var dialog = new ChoiceDialog<>(options.contains(previous) ? previous : ImageType.FLUORESCENCE, options);
         if (owner != null) dialog.initOwner(owner);
         dialog.setTitle("HCS plate image type");
         dialog.setHeaderText(plate.name());
         dialog.setContentText("Image type for this plate");
         HcsUi.style(dialog.getDialogPane());
+        HcsUi.windowIcon(dialog);
         var selected = dialog.showAndWait();
         selected.ifPresent(type -> remember(plate.location(), type));
         return selected;

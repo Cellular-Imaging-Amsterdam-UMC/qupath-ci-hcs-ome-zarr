@@ -11,17 +11,22 @@ import javafx.stage.Window;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 final class PlateEditor {
     private final Dialog<JsonObject> dialog;
     private final Label source = new Label("Choose an HCS plate to edit its wells.");
+    private final ComboBox<HcsSources.Source> plates = new ComboBox<>();
+    private final Button removePlate = HcsUi.button("Remove plate", "close");
     private final Label status = new Label();
     private final TextField content = new TextField("CTL");
-    private final CheckBox importCells = new CheckBox("Import QuPath cells");
+    private final CheckBox importCells = new CheckBox("Import segmentation labels as QuPath objects");
     private final ComboBox<qupath.lib.images.ImageData.ImageType> imageType = new ComboBox<>();
     private final ToggleGroup mode = new ToggleGroup();
     private final RadioButton selectMode = new RadioButton("Select wells");
@@ -32,6 +37,8 @@ final class PlateEditor {
     private final VBox body;
     private final List<Button> templateButtons = new ArrayList<>();
     private HcsSelection selection;
+    private HcsSources.Layout layout;
+    private JsonObject saved;
     private boolean updatePending;
 
     private PlateEditor(Window owner, JsonObject settings, HcsPlate initialPlate) {
@@ -42,18 +49,27 @@ final class PlateEditor {
         var save = pane.lookupButton(HcsUi.SAVE_STEP);
         save.setDisable(true);
         save.addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
-            try { selection.plan(); }
+            try { HcsSources.read(settings()); }
             catch (Exception error) { status.setText(error.getMessage()); event.consume(); }
         });
-        dialog.setResultConverter(button -> button == HcsUi.SAVE_STEP ? selection.settings() : null);
+        dialog.setResultConverter(button -> button == HcsUi.SAVE_STEP ? settings() : null);
 
-        var choose = HcsUi.plateChooser(owner,
+        var choices = HcsUi.plateButtons(owner,
                 () -> selection == null ? null : selection.plate.root(), this::choosePlate, this::chooseRemote);
+        var choose = new FlowPane(8, 6);
+        choose.getChildren().setAll(choices);
         source.setWrapText(true);
         source.setMaxWidth(Double.MAX_VALUE);
-        var sourceRow = new HBox(10, choose, source);
+        plates.setId("ci-hcs-workflow-plates");
+        plates.setAccessibleText("Selected HCS plates");
+        plates.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(plates, Priority.ALWAYS);
+        removePlate.setOnAction(event -> perform(this::removeSelectedPlate));
+        plates.valueProperty().addListener((obs, previous, next) -> updatePlateSummary());
+        var sourceRow = new HBox(10, plates, removePlate);
         sourceRow.setAlignment(Pos.CENTER_LEFT);
-        HBox.setHgrow(source, Priority.ALWAYS);
+        sourceRow.visibleProperty().bind(javafx.beans.binding.Bindings.isNotEmpty(plates.getItems()));
+        sourceRow.managedProperty().bind(sourceRow.visibleProperty());
 
         var blank = action("Blank template", "plate", this::blank);
         var load = action("Open CSV…", "open", this::openCsv);
@@ -81,8 +97,9 @@ final class PlateEditor {
             refresh();
         }));
         var tools = new FlowPane(12, 6, selectMode, contentsMode, content, apply);
-        importCells.setTooltip(new Tooltip("Import the cell, nucleus and cytoplasm masks for all selected fields."
-                + " Fields missing a mask are recorded in the run report."));
+        importCells.setId("ci-hcs-import-labels");
+        importCells.setTooltip(new Tooltip("Create cells from a cell mask, with nucleus and cytoplasm data when available."
+                + " When no cells can be created, import the other available OME-Zarr labels as detections."));
         importCells.selectedProperty().addListener((obs, previous, selected) -> {
             if (selection != null) selection.importCells = selected;
         });
@@ -96,12 +113,14 @@ final class PlateEditor {
         configureTable();
         var hint = new Label("E = empty · CTL = control · C1, C2, … = compounds. Only wells marked for selection are forwarded.");
         hint.setWrapText(true);
+        var labelHint = new Label("A cell mask creates cells. Other available masks become detections when no cells can be created.");
+        labelHint.setWrapText(true);
         status.setWrapText(true);
-        body = new VBox(10, HcsUi.heading("HCS Plate"), sourceRow, templates, tools, tabs, importCells, hint, status);
+        body = new VBox(10, HcsUi.heading("HCS Plate"), sourceRow, choose, source, templates, tools, tabs, importCells, labelHint, hint, status);
         VBox.setVgrow(tabs, Priority.ALWAYS);
         pane.setContent(body);
-        if (settings.has("platePath")) perform(() -> install(HcsSelection.fromSettings(settings)));
-        else if (initialPlate != null) perform(() -> install(new HcsSelection(initialPlate)));
+        if (settings.has("platePath") || settings.has("platePaths")) perform(() -> restore(settings));
+        else if (initialPlate != null) perform(() -> addPlate(initialPlate));
         refresh();
     }
 
@@ -134,7 +153,7 @@ final class PlateEditor {
             @Override protected void updateItem(String id, boolean empty) {
                 super.updateItem(id, empty);
                 if (empty || selection == null) { setGraphic(null); return; }
-                check.setDisable(!selection.plate.wells().containsKey(id));
+                check.setDisable(!selection.acquired.contains(id) && !selection.cells.get(id).selected());
                 check.setSelected(selection.cells.get(id).selected());
                 check.setAccessibleText("Select " + id);
                 setGraphic(check);
@@ -148,9 +167,9 @@ final class PlateEditor {
             selection.put(id, new HcsSelection.Cell(selection.cells.get(id).selected(), event.getNewValue()));
             refresh();
         }));
-        var captured = new TableColumn<String, String>("Includes images");
+        var captured = new TableColumn<String, String>("Plates with images");
         captured.setCellValueFactory(value -> new SimpleStringProperty(
-                selection.plate.wells().containsKey(value.getValue()) ? "Yes" : "No"));
+                Long.toString(acquiredCount(value.getValue()))));
         table.getColumns().setAll(List.of(name, use, code, captured));
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         table.setEditable(true);
@@ -158,16 +177,17 @@ final class PlateEditor {
     }
 
     private void install(HcsSelection next) throws java.io.IOException {
+        var acquired = new LinkedHashSet<String>();
+        plates.getItems().stream().map(HcsSources.Source::plate).filter(Objects::nonNull)
+                .forEach(plate -> acquired.addAll(plate.wells().keySet()));
+        next.acquired = acquired;
         var options = HcsImageTypes.options(next.plate);
         var selectedType = options.contains(next.imageType) ? next.imageType : qupath.lib.images.ImageData.ImageType.OTHER;
         selection = next;
         imageType.getItems().setAll(options);
         imageType.setValue(selectedType);
         next.imageType = selectedType;
-        if (next.plate.remote() != null) next.importCells = false;
         importCells.setSelected(next.importCells);
-        source.setText(next.plate.name() + " · " + next.plate.sourceLabel());
-        source.setTooltip(new Tooltip(next.plate.storedLocation()));
         wells.clear();
         grid.getChildren().clear();
         var columns = next.plate.columns();
@@ -183,7 +203,7 @@ final class PlateEditor {
                 var id = row + HcsPlate.displayColumn(columns.get(x));
                 var button = new ToggleButton();
                 button.getStyleClass().add("ci-hcs-well");
-                if (!next.plate.wells().containsKey(id)) button.getStyleClass().add("ci-hcs-no-image");
+                if (!next.acquired.contains(id)) button.getStyleClass().add("ci-hcs-no-image");
                 button.setAccessibleText(id);
                 button.setOnAction(event -> perform(() -> {
                     var old = selection.cells.get(id);
@@ -214,10 +234,12 @@ final class PlateEditor {
     private void refresh() {
         templateButtons.forEach(button -> button.setDisable(selection == null));
         imageType.setDisable(selection == null);
-        importCells.setDisable(selection == null || selection.plate.remote() != null);
+        importCells.setDisable(plates.getItems().stream().map(HcsSources.Source::plate).filter(Objects::nonNull)
+                .noneMatch(HcsPlate::hasZarrLabels));
         dialog.getDialogPane().lookupButton(HcsUi.SAVE_STEP)
                 .setDisable(selection == null || selection.selectedCount() == 0);
-        if (selection == null) return;
+        updatePlateSummary();
+        if (selection == null) { status.setText(""); return; }
         for (var entry : wells.entrySet()) {
             var id = entry.getKey();
             var value = selection.cells.get(id);
@@ -227,15 +249,19 @@ final class PlateEditor {
             button.getStyleClass().removeAll("ci-hcs-control", "ci-hcs-compound");
             if (value.content().equals("CTL")) button.getStyleClass().add("ci-hcs-control");
             else if (!value.content().equals("E")) button.getStyleClass().add("ci-hcs-compound");
-            button.setTooltip(new Tooltip(id + " · " + value.content()
-                    + (selection.plate.wells().containsKey(id) ? "" : " · No images")));
+            var condition = condition(id);
+            button.setTooltip(new Tooltip(id + " · " + value.content() + " · " + acquiredCount(id)
+                    + " / " + plates.getItems().size() + " plates with images" + (condition == null ? "" : "\n" + condition)));
         }
         if (!updatePending) {
             updatePending = true;
             javafx.application.Platform.runLater(() -> { table.refresh(); updatePending = false; });
         }
         var count = selection.selectedCount();
-        status.setText(count + (count == 1 ? " well selected" : " wells selected"));
+        long incomplete = selection.cells.entrySet().stream().filter(entry -> entry.getValue().selected()
+                && acquiredCount(entry.getKey()) < plates.getItems().size()).count();
+        status.setText(count + (count == 1 ? " well selected" : " wells selected")
+                + (incomplete == 0 ? "" : " · " + incomplete + " selected wells lack images on one or more plates"));
     }
 
     private Window window() { return body.getScene().getWindow(); }
@@ -244,20 +270,109 @@ final class PlateEditor {
         var task = new javafx.concurrent.Task<HcsPlate>() {
             @Override protected HcsPlate call() throws Exception { return HcsPlate.open(uri); }
         };
-        status.setText("Reading OMERO plate metadata…");
-        task.setOnSucceeded(event -> perform(() -> install(new HcsSelection(task.getValue()))));
+        status.setText("Reading plate metadata…");
+        task.setOnSucceeded(event -> { if (dialog.isShowing()) perform(() -> {
+            addPlate(task.getValue());
+            HcsUi.rememberPlateParent(task.getValue());
+        }); });
         task.setOnFailed(event -> status.setText(task.getException().getMessage()));
         Thread.ofVirtual().start(task);
     }
 
     private void choosePlate(Path path) {
-        if (confirmReplace()) perform(() -> {
-            var next = new HcsSelection(HcsPlate.open(path));
-            if (selection != null) next.importCells = selection.importCells;
-            install(next);
-            HcsUi.rememberPlateParent(next.plate);
+        perform(() -> {
+            var plate = HcsPlate.open(path);
+            addPlate(plate);
+            HcsUi.rememberPlateParent(plate);
         });
     }
+
+    private void restore(JsonObject settings) throws IOException {
+        var spec = HcsSources.read(settings, false);
+        var sources = HcsSources.open(spec, () -> false);
+        layout = spec.layout();
+        saved = settings;
+        plates.getItems().setAll(sources);
+        plates.getSelectionModel().selectFirst();
+        selectReference(settings);
+    }
+
+    private void addPlate(HcsPlate plate) throws IOException {
+        if (layout != null && !layout.matches(plate))
+            throw new IOException("This plate has different dimensions or well coordinates. Choose a plate that matches the shared template.");
+        var source = new HcsSources.Source(plate.storedLocation(), plate, null);
+        for (var existing : plates.getItems()) {
+            if (existing.location().equals(source.location()) || existing.plate() != null && existing.plate().location().equals(plate.location()))
+                throw new IOException("This plate is already selected.");
+        }
+        var template = selection == null ? saved : selection.settings();
+        plates.getItems().add(source);
+        plates.getSelectionModel().select(source);
+        selectReference(template);
+    }
+
+    private void removeSelectedPlate() throws IOException {
+        var current = plates.getValue();
+        if (current == null) return;
+        var template = selection == null ? saved : selection.settings();
+        plates.getItems().remove(current);
+        plates.getSelectionModel().selectFirst();
+        if (plates.getItems().isEmpty()) { layout = null; saved = null; template = null; }
+        selectReference(template);
+    }
+
+    private void selectReference(JsonObject settings) throws IOException {
+        var reference = plates.getItems().stream().map(HcsSources.Source::plate).filter(Objects::nonNull).findFirst().orElse(null);
+        if (reference == null) {
+            saved = settings;
+            selection = null;
+            wells.clear();
+            grid.getChildren().clear();
+            table.getItems().clear();
+            refresh();
+            return;
+        }
+        layout = HcsSources.Layout.of(reference);
+        install(settings == null ? HcsSelection.plateTemplate(reference) : HcsSelection.fromSettings(settings, reference));
+    }
+
+    private String condition(String well) {
+        var current = plates.getValue();
+        var plate = current == null ? null : current.plate();
+        return plate == null || plate.incucyte() == null ? null : plate.incucyte().condition(well);
+    }
+
+    private JsonObject settings() {
+        var settings = selection.settings();
+        var locations = plates.getItems().stream().map(HcsSources.Source::location).toList();
+        settings.addProperty("platePath", locations.getFirst());
+        settings.add("platePaths", HcsSources.array(locations));
+        settings.add("plateRows", HcsSources.array(layout.rows()));
+        settings.add("plateColumns", HcsSources.array(layout.columns()));
+        return settings;
+    }
+
+    private long acquiredCount(String well) {
+        return plates.getItems().stream().map(HcsSources.Source::plate).filter(Objects::nonNull)
+                .filter(plate -> plate.wells().containsKey(well)).count();
+    }
+
+    private void updatePlateSummary() {
+        var current = plates.getValue();
+        removePlate.setDisable(current == null);
+        if (current == null) { source.setText("Open one or more plates to create a shared well template."); return; }
+        if (current.problem() != null) { source.setText(current.problem()); return; }
+        var reference = plates.getItems().stream().map(HcsSources.Source::plate).filter(Objects::nonNull).findFirst().orElse(current.plate());
+        var expected = reference.wells().keySet();
+        var actual = current.plate().wells().keySet();
+        long missing = expected.stream().filter(well -> !actual.contains(well)).count();
+        long extra = actual.stream().filter(well -> !expected.contains(well)).count();
+        source.setText(plates.getItems().size() + " plates · " + layoutOf(reference) + " · " + actual.size() + " wells with images"
+                + (missing + extra == 0 ? "" : " · " + missing + " missing, " + extra + " extra compared with " + reference.name()));
+        plates.setTooltip(new Tooltip(current.location()));
+    }
+
+    private static String layoutOf(HcsPlate plate) { return plate.rows().size() + " × " + plate.columns().size(); }
 
     private boolean confirmReplace() {
         if (selection == null || selection.cells.values().stream().allMatch(HcsSelection.EMPTY::equals)) return true;
@@ -279,7 +394,7 @@ final class PlateEditor {
     private void openCsv() throws Exception {
         var file = csvChooser("Open plate CSV").showOpenDialog(window());
         if (file == null) return;
-        var imported = HcsSelection.readCsv(file.toPath(), selection.plate);
+        var imported = HcsSelection.readCsv(file.toPath(), selection.plate, selection.acquired);
         imported.imageType = selection.imageType;
         imported.importCells = selection.importCells;
         if (confirmReplace()) install(imported);

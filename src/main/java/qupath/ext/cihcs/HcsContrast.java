@@ -15,13 +15,17 @@ final class HcsContrast {
     record Sample(Raster pixels, List<Range> ranges) {}
 
     static Sample sample(HcsImageServer server) throws IOException {
+        return sample(server, server.hcsMetadata().t());
+    }
+
+    static Sample sample(HcsImageServer server, int time) throws IOException {
         var resolutions = server.pixels().resolutions();
         var metadata = server.hcsMetadata();
         int index = resolutions.size() - 1;
         while (index > 0 && Math.max(resolutions.get(index).width(), resolutions.get(index).height()) < 128) index--;
         var level = resolutions.get(index);
         int width = Math.min(level.width(), 1024), height = Math.min(level.height(), 1024);
-        var raster = server.region(index, metadata.t(), metadata.z(), 0, 0, width, height).getRaster();
+        var raster = server.region(index, time, metadata.z(), 0, 0, width, height).getRaster();
         return new Sample(raster, ranges(raster, metadata.channels(), 16384));
     }
 

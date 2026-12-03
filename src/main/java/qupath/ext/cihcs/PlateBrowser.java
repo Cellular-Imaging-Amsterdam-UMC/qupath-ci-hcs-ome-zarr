@@ -42,6 +42,9 @@ final class PlateBrowser extends VBox {
     private final TreeView<Node> tree = new TreeView<>(root);
     private final Label status = new Label("Open an HCS plate to browse its wells.");
     private final Label wellTitle = new Label("Well overview");
+    private final ComboBox<Integer> fieldTime = new ComboBox<>();
+    private final Map<java.net.URI, Integer> selectedTimes = new LinkedHashMap<>();
+    private boolean changingTimeOptions;
     private final TilePane previews = new TilePane(7, 7);
     private final FlowPane labelOptions = new FlowPane(7, 5);
     private final Button closePlateButton = HcsUi.button("Close plate", "close");
@@ -81,8 +84,8 @@ final class PlateBrowser extends VBox {
         calibrationButton.setOnAction(event -> chooseCalibration());
         closePlateButton.setDisable(true);
         closePlateButton.setOnAction(event -> closePlate());
-        var plateActions = new FlowPane(7, 5, mapButton, overviewButton, closePlateButton, typeButton, calibrationButton);
-        var actions = new VBox(5, openPlateButtons, plateActions);
+        var actions = new VBox(5, openPlateButtons, HcsUi.buttonRow(mapButton, overviewButton),
+                HcsUi.buttonRow(typeButton, calibrationButton, closePlateButton));
 
         tree.setShowRoot(false);
         tree.setMinHeight(100);
@@ -103,7 +106,17 @@ final class PlateBrowser extends VBox {
         previews.setPrefTileHeight(99);
         var scroll = HcsUi.scroll(previews);
         scroll.setMinHeight(90);
-        var overview = new VBox(4, wellTitle, scroll);
+        fieldTime.setId("ci-hcs-field-time");
+        fieldTime.setAccessibleText("Field thumbnail time point");
+        HcsUi.plateTimes(fieldTime, null, 0);
+        fieldTime.valueProperty().addListener((obs, previous, time) -> {
+            if (changingTimeOptions || time == null || activePlate == null) return;
+            selectedTimes.put(activePlate.location(), time);
+            if (activeWell != null && loadedWells.containsKey(activeWell)) thumbnails(activeWell.getValue(), loadedWells.get(activeWell));
+            if (displayViewer().getServer() instanceof HcsImageServer server && server.plate().location().equals(activePlate.location()))
+                displayViewer().setTPosition(time);
+        });
+        var overview = new VBox(4, new FlowPane(6, 4, wellTitle, fieldTime), scroll);
         VBox.setVgrow(scroll, Priority.ALWAYS);
         var split = new SplitPane(tree, overview);
         split.setOrientation(javafx.geometry.Orientation.VERTICAL);
@@ -147,9 +160,14 @@ final class PlateBrowser extends VBox {
 
     void chooseExperiment() { HcsUi.chooseExperiment(gui.getStage(), selectedPlate(), this::openPlate); }
 
+    void chooseIncucyte() { HcsUi.chooseIncucyte(gui.getStage(), selectedPlate(), this::openRemotePlate); }
+
     private void openRemotePlate(java.net.URI uri) {
-        status.setText("Reading OMERO plate metadata…");
-        submit(() -> HcsPlate.open(uri), plate -> chooseImageType(plate, () -> installPlate(plate, true)), this::report);
+        status.setText("Reading plate metadata…");
+        submit(() -> HcsPlate.open(uri), plate -> chooseImageType(plate, () -> {
+            installPlate(plate, true);
+            HcsUi.rememberPlateParent(plate);
+        }), this::report);
     }
 
     private void openPlate(Path path) {
@@ -170,7 +188,7 @@ final class PlateBrowser extends VBox {
     }
 
     private void updatePlateType(HcsPlate plate) {
-        typeButton.setTooltip(new Tooltip("Plate image type: " + HcsImageTypes.preferred(plate.location())));
+        typeButton.setTooltip(new Tooltip("Plate image type: " + HcsImageTypes.preferred(plate)));
     }
 
     private void chooseCalibration() {
@@ -255,7 +273,13 @@ final class PlateBrowser extends VBox {
 
     private void select(TreeItem<Node> item) {
         var node = item == null ? null : item.getValue();
+        var previousPlate = activePlate;
         activePlate = node == null ? null : node.plate();
+        if (previousPlate != activePlate) {
+            changingTimeOptions = true;
+            HcsUi.plateTimes(fieldTime, activePlate, activePlate == null ? 0 : selectedTimes.getOrDefault(activePlate.location(), 0));
+            changingTimeOptions = false;
+        }
         closePlateButton.setDisable(activePlate == null);
         mapButton.setDisable(activePlate == null);
         overviewButton.setDisable(activePlate == null);
@@ -293,6 +317,7 @@ final class PlateBrowser extends VBox {
         if (thumbTask != null) thumbTask.cancel();
         previews.getChildren().clear();
         wellTitle.setText("Well " + node.well().id() + " · " + fields.size() + " fields");
+        int time = node.plate().incucyte() == null ? -1 : selectedTimes.getOrDefault(node.plate().location(), 0);
         var cards = new ArrayList<Button>();
         for (var field : fields) {
             var image = new ImageView();
@@ -308,17 +333,19 @@ final class PlateBrowser extends VBox {
         }
         previews.getChildren().addAll(cards);
         thumbTask = submit(() -> {
-            for (int i = 0; i < fields.size(); i++) {
-                if (Thread.currentThread().isInterrupted()) break;
-                var card = cards.get(i);
-                try (var server = new HcsImageServer(node.plate(), fields.get(i))) {
-                    var thumbnail = SwingFXUtils.toFXImage(HcsThumbnail.render(server), null);
+            var plate = node.plate();
+            int batchSize = plate.remote() == null ? 1 : HcsThumbnail.REQUEST_WINDOW;
+            for (int start = 0; start < fields.size() && !Thread.currentThread().isInterrupted(); start += batchSize) {
+                var batch = fields.subList(start, Math.min(start + batchSize, fields.size()));
+                var pending = plate.remote() == null ? null : HcsThumbnail.request(plate, batch);
+                for (int i = 0; i < batch.size(); i++) {
+                    var card = cards.get(start + i);
+                    var preview = HcsThumbnail.preview(pending == null ? null : pending.get(i), plate, batch.get(i), time);
+                    var thumbnail = preview.image() == null ? null : SwingFXUtils.toFXImage(preview.image(), null);
                     Platform.runLater(() -> {
-                        if (previews.getChildren().contains(card)) ((ImageView) card.getGraphic()).setImage(thumbnail);
-                    });
-                } catch (Exception error) {
-                    Platform.runLater(() -> {
-                        if (previews.getChildren().contains(card)) card.setTooltip(new Tooltip(error.getMessage()));
+                        if (!previews.getChildren().contains(card)) return;
+                        ((ImageView) card.getGraphic()).setImage(thumbnail);
+                        if (preview.error() != null) card.setTooltip(new Tooltip(preview.error()));
                     });
                 }
             }
@@ -339,6 +366,7 @@ final class PlateBrowser extends VBox {
                 if (other.getImageData() != null && project.getEntry(other.getImageData()) == existing) {
                     gui.getViewerManager().setActiveViewer(other);
                     closePreview();
+                    if (plate.incucyte() != null) other.setTPosition(selectedTimes.getOrDefault(plate.location(), 0));
                     status.setText(field.label(plate));
                     return;
                 }
@@ -349,7 +377,7 @@ final class PlateBrowser extends VBox {
             var data = existing.readImageData();
             if (data.getServer() instanceof HcsImageServer server) {
                 if (fresh) {
-                    var type = HcsImageTypes.preferred(plate.location());
+                    var type = HcsImageTypes.preferred(plate);
                     data.setImageType(HcsImageTypes.compatible(type, server.nChannels()));
                     server.hcsMetadata().applyDetails(data);
                 }
@@ -361,6 +389,7 @@ final class PlateBrowser extends VBox {
                     viewer.setZPosition(server.hcsMetadata().z());
                     viewer.setTPosition(server.hcsMetadata().t());
                 }
+                if (plate.incucyte() != null) viewer.setTPosition(selectedTimes.getOrDefault(plate.location(), 0));
                 viewer.zoomToFit();
             } catch (Exception error) {
                 if (viewer.getImageData() != data) data.getServer().close();
@@ -394,11 +423,12 @@ final class PlateBrowser extends VBox {
         var current = inlinePreview == null ? null : inlinePreview.viewer().getImageData();
         if (current != null && current.getServer() instanceof HcsImageServer active
                 && active.plate().location().equals(plate.location()) && active.field().path().equals(field.path())) {
+            if (plate.incucyte() != null) inlinePreview.viewer().setTPosition(selectedTimes.getOrDefault(plate.location(), 0));
             inlinePreview.top();
             return;
         }
         var server = new HcsImageServer(plate, field);
-        var data = server.createImageData(HcsImageTypes.preferred(plate.location()));
+        var data = server.createImageData(HcsImageTypes.preferred(plate));
         try {
             if (inlinePreview == null) {
                 var main = mainViewer();
@@ -408,7 +438,7 @@ final class PlateBrowser extends VBox {
             var preview = inlinePreview.viewer();
             preview.setImageData(data);
             preview.setZPosition(server.hcsMetadata().z());
-            preview.setTPosition(server.hcsMetadata().t());
+            preview.setTPosition(selectedTimes.getOrDefault(plate.location(), server.hcsMetadata().t()));
             HcsContrast.apply(preview, server, false);
             preview.zoomToFit();
             data.setChanged(false);
@@ -541,21 +571,24 @@ final class PlateBrowser extends VBox {
                 button.getStyleClass().add("ci-hcs-well");
                 button.setDisable(well == null);
                 if (well != null) {
-                    button.getStyleClass().add("ci-hcs-compound");
+                    var condition = plate.incucyte() == null ? null : plate.incucyte().condition(id);
+                    var code = plate.incucyte() == null ? "" : plate.incucyte().codes().getOrDefault(id, "");
+                    button.getStyleClass().add(code.equals("CTL") ? "ci-hcs-control" : "ci-hcs-compound");
                     button.setOnAction(event -> {
                         selectWell(plate, well);
                         dialog.close();
                     });
                     submit(() -> plate.fields(well).size(), count -> {
-                        button.setText(id + "\n" + count);
-                        button.setTooltip(new Tooltip(count + " fields"));
+                        button.setText(id + "\n" + (code.isBlank() ? count : code));
+                        button.setTooltip(new Tooltip(count + " fields" + (condition == null ? "" : "\n" + condition)));
                     }, error -> button.setTooltip(new Tooltip(error.getMessage())));
                 }
                 grid.add(button, x + 1, y + 1);
             }
         }
-        var overview = new HcsPlateOverview(plate, executor, well -> {
+        var overview = new HcsPlateOverview(plate, executor, selectedTimes.getOrDefault(plate.location(), 0), (well, time) -> {
             selectWell(plate, well);
+            if (plate.incucyte() != null) fieldTime.getSelectionModel().select(time.intValue());
             dialog.close();
         });
         var overviewTab = new Tab("Plate overview", overview);
