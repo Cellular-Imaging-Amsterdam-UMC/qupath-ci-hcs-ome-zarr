@@ -12,7 +12,7 @@ Open **Plates** beside **Project**, choose **Open OME-Zarr** to select a plate d
 
 If the field contains segmentation labels, **Show labels** enables individual overlay toggles and opacity. After adding the image to the project, **Import objects** converts a selected label layer on the current Z/T plane to QuPath detections. If cell, nucleus and cytoplasm layers are available, **QuPath cells** makes native cell objects from the cell and nuclear masks and adds measured cytoplasm mask area. Imported objects carry their original numeric instance IDs.
 
-QuPath uses OME-XML first for calibrated dimensions, channel names and colors when the plate maps its XML series to fields. **Calibration…** can supply a local XY pixel size for fields that lack the corresponding XML value. QuPath uses NGFF to fill remaining calibration values and preserves manually set contrast windows. For untouched full-range windows dominated by outlying pixels, an image percentile range is used for thumbnails and viewers. The project keeps the source calibration values and useful annotations such as excitation, emission and acquisition metadata.
+Choose **Calibration…** to view the effective XY pixel size, Z spacing, and frame timing for the selected plate. Each correction is optional. When an axis has valid OME-XML calibration, that value takes priority. Other axes use a plate correction when selected or the calibration from the source. Recorded time coordinates may be irregular. A frame-interval correction applies uniform spacing, and clearing it restores the recorded times. Click a field in the Plates tree or in the thumbnails to open its preview.
 
 ## Pico experiment files
 
@@ -22,7 +22,7 @@ Open the folder containing the experiment data, the SQLite index **experiment.db
 
 ### Incucyte archives
 
-Choose **Open Incucyte** and select the archive folder that contains `EssenFiles/ScanData`. Choose a plate ID if the archive has several. The QuPath project importer also recognizes `.icarch` markers. Original channel TIFFs are read on demand. A field retains its native site number, channels and ordered time coordinates from the dated scans. Incucyte instrument diagnostics supply XY calibration and objective when available.
+Choose **Open Incucyte** and select the `.icarch` marker next to the `EssenFiles` folder. Choose a plate ID if the archive has several. The QuPath project importer also recognizes `.icarch` markers. Original channel TIFFs are read on demand. A field retains its native site number, channels and ordered time coordinates from the dated scans. Incucyte instrument diagnostics supply XY calibration and objective when available.
 
 The Fields panel and **Plate overview** have time selectors. The inline preview has a scrubber and a registered project image uses QuPath's time navigation. The HCS Plate step starts from the source plate map when a matching map is available. The map assigns treatment codes and preserves cell types, compound names, concentrations and seeding densities in the project image metadata. Missing planes remain blank in the viewer. The workflow records and skips an incomplete field while continuing with readable fields. **HCS Plate Quality** writes per-frame values to `timepoints.csv` and averages raw image metrics across the time series for its heatmaps.
 

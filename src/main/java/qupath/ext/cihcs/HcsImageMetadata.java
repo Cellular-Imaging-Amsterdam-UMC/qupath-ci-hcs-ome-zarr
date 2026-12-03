@@ -9,6 +9,7 @@ import qupath.lib.images.servers.ImageServerMetadata;
 import java.awt.image.BufferedImage;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +17,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
 final class HcsImageMetadata {
+    private static final String XY_SOURCE = "HCS pixel calibration source";
+    private static final String Z_SOURCE = "HCS Z calibration source";
+    private static final String TIME_SOURCE = "HCS time calibration source";
+    private static final String CORRECTION = "Plate correction";
     record Channel(ImageChannel info, boolean active, double low, double high, boolean usesFullRange) {
         boolean hasWindow() { return Double.isFinite(low) && Double.isFinite(high) && high > low; }
     }
@@ -125,12 +130,14 @@ final class HcsImageMetadata {
     List<Channel> channels() { return channels; }
     Map<String, String> details() {
         var fields = new LinkedHashMap<>(details);
-        var correction = HcsPlateCalibration.preferred(plate);
-        var x = axis("x", correction == null ? Double.NaN : correction.width(), ome == null ? Double.NaN : ome.x());
-        var y = axis("y", correction == null ? Double.NaN : correction.height(), ome == null ? Double.NaN : ome.y());
+        var axes = calibration();
+        var x = axes.x();
+        var y = axes.y();
         if (x.value() > 0 && y.value() > 0)
-            fields.put("HCS pixel calibration source", x.source().equals(y.source()) ? x.source()
+            fields.put(XY_SOURCE, x.source().equals(y.source()) ? x.source()
                     : "X: " + x.source() + ", Y: " + y.source());
+        if (axes.slices() > 1 && axes.z().value() > 0) fields.put(Z_SOURCE, axes.z().source());
+        if (axes.time().seconds().length > 0) fields.put(TIME_SOURCE, axes.time().source());
         return Map.copyOf(fields);
     }
     double sourceX() { return pyramid.physical("x", false); }
@@ -139,19 +146,10 @@ final class HcsImageMetadata {
     int t() { return t; }
 
     void calibrate(ImageServerMetadata.Builder metadata) {
-        var xy = pixelSize();
-        if (xy != null) metadata.pixelSizeMicrons(xy.width(), xy.height());
-        var zSpacing = finite(ome == null ? Double.NaN : ome.z(), pyramid.physical("z", false));
-        if (pyramid.size("z") > 1 && zSpacing > 0) metadata.zSpacingMicrons(zSpacing);
-        var interval = finite(ome == null ? Double.NaN : ome.interval(), pyramid.physical("t", true));
-        if (pyramid instanceof IncucytePixels pixels && pixels.size("t") > 1)
-            metadata.timepoints(TimeUnit.SECONDS, pixels.seconds());
-        else if (pyramid instanceof HcsRemotePixels remote && pyramid.size("t") > 1
-                && remote.server.getPixelCalibration().nTimepoints() == pyramid.size("t")) {
-            var calibration = remote.server.getPixelCalibration();
-            metadata.timepoints(calibration.getTimeUnit(), IntStream.range(0, pyramid.size("t")).mapToDouble(calibration::getTimepoint).toArray());
-        } else if (pyramid.size("t") > 1 && interval > 0)
-            metadata.timepoints(TimeUnit.SECONDS, IntStream.range(0, pyramid.size("t")).mapToDouble(i -> i * interval).toArray());
+        var axes = calibration();
+        if (axes.hasXY()) metadata.pixelSizeMicrons(axes.x().value(), axes.y().value());
+        if (axes.slices() > 1 && axes.z().value() > 0) metadata.zSpacingMicrons(axes.z().value());
+        if (axes.time().seconds().length > 0) metadata.timepoints(TimeUnit.SECONDS, axes.time().seconds());
         if (objective > 0) metadata.magnification(objective);
     }
 
@@ -159,33 +157,96 @@ final class HcsImageMetadata {
         details().forEach(data::setProperty);
     }
 
-    void updatePixelSize(ImageData<BufferedImage> data) {
-        var xy = pixelSize();
-        if (xy != null) {
-            var calibration = data.getServer().getPixelCalibration();
-            if (calibration.getPixelWidthMicrons() != xy.width() || calibration.getPixelHeightMicrons() != xy.height())
-                data.updateServerMetadata(new ImageServerMetadata.Builder(data.getServerMetadata())
-                        .pixelSizeMicrons(xy.width(), xy.height()).build());
+    void updateCalibration(ImageData<BufferedImage> data) {
+        var axes = calibration();
+        var current = data.getServer().getPixelCalibration();
+        var builder = new ImageServerMetadata.Builder(data.getServerMetadata());
+        if (axes.hasXY() || wasCorrection(data, XY_SOURCE))
+            builder.pixelSizeMicrons(axes.hasXY() ? axes.x().value() : Double.NaN, axes.hasXY() ? axes.y().value() : Double.NaN);
+        if (axes.slices() > 1 && (isPriority(axes.z().source()) || !current.hasZSpacingMicrons() || wasCorrection(data, Z_SOURCE)))
+            builder.zSpacingMicrons(axes.z().value());
+        if (axes.frames() > 1 && (isPriority(axes.time().source()) || current.nTimepoints() != axes.frames() || wasCorrection(data, TIME_SOURCE))) {
+            var effective = axes.time().seconds();
+            // Preserve the time unit when its recorded coordinates already match.
+            if (!Arrays.equals(effective, seconds(current))) builder.timepoints(TimeUnit.SECONDS, effective);
         }
+        var updated = builder.build();
+        if (!updated.getPixelCalibration().equals(current)) data.updateServerMetadata(updated);
+        if (!axes.hasXY()) data.removeProperty(XY_SOURCE);
+        if (axes.slices() <= 1 || !(axes.z().value() > 0)) data.removeProperty(Z_SOURCE);
+        if (axes.time().seconds().length == 0) data.removeProperty(TIME_SOURCE);
         applyDetails(data);
     }
 
-    private HcsPlateCalibration.PixelSize pixelSize() {
-        var correction = HcsPlateCalibration.preferred(plate);
-        var x = axis("x", correction == null ? Double.NaN : correction.width(), ome == null ? Double.NaN : ome.x());
-        var y = axis("y", correction == null ? Double.NaN : correction.height(), ome == null ? Double.NaN : ome.y());
-        return x.value() > 0 && y.value() > 0 ? new HcsPlateCalibration.PixelSize(x.value(), y.value()) : null;
+    boolean hasOmeCalibration() {
+        return ome != null && (ome.x() > 0 || ome.y() > 0 || ome.z() > 0 || ome.interval() > 0 || !ome.seconds().isEmpty());
     }
 
-    private record Axis(double value, String source) {}
+    Calibration calibration() {
+        var corrections = HcsPlateCalibration.corrections(plate);
+        var correction = corrections.xy();
+        var x = axis("x", correction == null ? Double.NaN : correction.width(), ome == null ? Double.NaN : ome.x());
+        var y = axis("y", correction == null ? Double.NaN : correction.height(), ome == null ? Double.NaN : ome.y());
+        var spacing = axis("z", corrections.z() == null ? Double.NaN : corrections.z(), ome == null ? Double.NaN : ome.z());
+        return new Calibration(x, y, spacing, timeline(corrections.seconds()), pyramid.size("z"), pyramid.size("t"));
+    }
+
+    record Calibration(Axis x, Axis y, Axis z, Timeline time, int slices, int frames) {
+        boolean hasXY() { return x.value() > 0 && y.value() > 0; }
+    }
+
+    record Axis(double value, String source) {}
+
+    record Timeline(double[] seconds, String source) {
+        double interval() {
+            if (seconds.length < 2) return Double.NaN;
+            double interval = seconds[1] - seconds[0];
+            for (int i = 2; i < seconds.length; i++)
+                if (Math.abs(seconds[i] - seconds[i - 1] - interval) > Math.max(1e-9, interval * 1e-6)) return Double.NaN;
+            return interval;
+        }
+    }
 
     private Axis axis(String name, double correction, double xml) {
         if (xml > 0) return new Axis(xml, "OME-XML");
-        if (correction > 0) return new Axis(correction, "Plate correction");
+        if (correction > 0) return new Axis(correction, CORRECTION);
         return new Axis(pyramid.physical(name, false), source);
     }
 
-    private static double finite(double preferred, double fallback) { return preferred > 0 ? preferred : fallback; }
+    private Timeline timeline(Double correction) {
+        int frames = pyramid.size("t");
+        if (frames < 2) return new Timeline(new double[0], source);
+        if (ome != null && ome.seconds().size() == frames)
+            return new Timeline(ome.seconds().stream().mapToDouble(Double::doubleValue).toArray(), "OME-XML");
+        if (ome != null && ome.interval() > 0) return regular(frames, ome.interval(), "OME-XML");
+        if (correction != null) return regular(frames, correction, CORRECTION);
+        if (pyramid instanceof IncucytePixels pixels) return new Timeline(pixels.seconds(), source);
+        if (pyramid instanceof HcsRemotePixels remote) {
+            var raw = seconds(remote.server.getPixelCalibration());
+            return new Timeline(raw.length == frames ? raw : new double[0], source);
+        }
+        var interval = pyramid.physical("t", true);
+        return interval > 0 ? regular(frames, interval, source) : new Timeline(new double[0], source);
+    }
+
+    private static Timeline regular(int frames, double interval, String source) {
+        return new Timeline(IntStream.range(0, frames).mapToDouble(i -> i * interval).toArray(), source);
+    }
+
+    private static double[] seconds(qupath.lib.images.servers.PixelCalibration calibration) {
+        var times = new double[calibration.nTimepoints()];
+        for (int i = 0; i < times.length; i++) {
+            times[i] = calibration.getTimepoint(i) * calibration.getTimeUnit().toNanos(1) / 1e9;
+            if (!Double.isFinite(times[i]) || i > 0 && times[i] <= times[i - 1]) return new double[0];
+        }
+        return times;
+    }
+
+    private static boolean wasCorrection(ImageData<?> data, String key) {
+        return data.getProperty(key) instanceof String source && source.contains(CORRECTION);
+    }
+
+    private static boolean isPriority(String source) { return CORRECTION.equals(source) || "OME-XML".equals(source); }
 
     private static JsonObject object(JsonElement element) {
         return element != null && element.isJsonObject() ? element.getAsJsonObject() : new JsonObject();

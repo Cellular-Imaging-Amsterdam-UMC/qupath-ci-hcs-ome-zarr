@@ -91,9 +91,15 @@ final class PlateBrowser extends VBox {
         tree.setMinHeight(100);
         tree.getSelectionModel().selectedItemProperty().addListener((obs, previous, next) -> select(next));
         tree.setOnMouseClicked(event -> {
+            if (event.getButton() != javafx.scene.input.MouseButton.PRIMARY || event.getClickCount() != 1) return;
             var selected = tree.getSelectionModel().getSelectedItem();
-            if (event.getClickCount() == 2 && selected != null && selected.getValue().field() != null)
-                openField(selected.getValue().plate(), selected.getValue().field());
+            if (selected == null || selected.getValue().field() == null) return;
+            for (var node = event.getPickResult().getIntersectedNode(); node != null && node != tree; node = node.getParent()) {
+                if (node instanceof TreeCell<?> cell) {
+                    if (cell.getTreeItem() == selected) openField(selected.getValue().plate(), selected.getValue().field());
+                    break;
+                }
+            }
         });
         tree.setOnKeyPressed(event -> {
             var selected = tree.getSelectionModel().getSelectedItem();
@@ -203,14 +209,19 @@ final class PlateBrowser extends VBox {
             }
             throw new java.io.IOException("No field is available to read this plate's calibration.");
         }, metadata -> {
-            HcsPlateCalibration.choose(gui.getStage(), plate, metadata);
-            var image = displayViewer().getImageData();
-            if (image != null && image.getServer() instanceof HcsImageServer server
-                    && server.plate().location().equals(plate.location())) {
-                var changed = image.isChanged();
-                server.hcsMetadata().updatePixelSize(image);
-                image.setChanged(changed);
-                updatePreviewCalibration(image);
+            if (!HcsPlateCalibration.choose(gui.getStage(), plate, metadata)) return;
+            var displayed = displayViewer().getImageData();
+            var open = new java.util.LinkedHashSet<ImageData<BufferedImage>>();
+            for (var viewer : gui.getAllViewers()) open.add(viewer.getImageData());
+            open.add(displayed);
+            for (var image : open) {
+                if (image != null && image.getServer() instanceof HcsImageServer server
+                        && server.plate().location().equals(plate.location())) {
+                    var changed = image.isChanged();
+                    server.hcsMetadata().updateCalibration(image);
+                    image.setChanged(changed);
+                    if (image == displayed) updatePreviewCalibration(image);
+                }
             }
         }, this::report);
     }
@@ -412,7 +423,7 @@ final class PlateBrowser extends VBox {
             if (viewer.getImageData() != image) return;
             var changed = image.isChanged();
             try {
-                server.hcsMetadata().updatePixelSize(image);
+                server.hcsMetadata().updateCalibration(image);
                 HcsContrast.apply(viewer, server, true);
             } catch (Exception error) { report(error); }
             finally { image.setChanged(changed); }

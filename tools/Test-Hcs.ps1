@@ -48,6 +48,13 @@ if ($IncucyteArchive) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' -cp "$classpath;$work" qupath.ext.cihcs.IncucyteSmoke $archive $work
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    $calibrationFixture = Join-Path $work 'calibration.ome.zarr'
+    & $python (Join-Path $PSScriptRoot 'fixture.py') $calibrationFixture
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & (Join-Path $jdk 'bin/javac.exe') -cp $classpath -d $work (Join-Path $PSScriptRoot 'HcsCalibrationSmoke.java')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & (Join-Path $jdk 'bin/java.exe') '--enable-native-access=ALL-UNNAMED' '-Djava.awt.headless=true' "-Dqupath.prefs.name=io.github.qupath/ci-hcs-calibration-$tag" -cp "$classpath;$work" qupath.ext.cihcs.HcsCalibrationSmoke $calibrationFixture $archive
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 if ($PicoExamples) {

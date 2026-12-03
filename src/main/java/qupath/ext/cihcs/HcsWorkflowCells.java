@@ -80,7 +80,7 @@ final class HcsWorkflowCells {
                 throw new IOException("The field is no longer backed by the HCS plate.");
             var existing = HcsLabels.importedLabelCount(data);
             // Apply the effective OME-XML / plate calibration to the reader used for cytoplasm area.
-            server.hcsMetadata().updatePixelSize(data);
+            server.hcsMetadata().updateCalibration(data);
             var labels = HcsLabels.names(server);
             if (labels.isEmpty()) return Report.of(entry, "Missing label layers", 0, existing, null);
             var usable = new ArrayList<String>();

@@ -17,7 +17,7 @@ import java.util.Map;
 final class HcsOmeXml {
     record Channel(String name, Integer color, String excitation, String emission) {}
     record Image(String name, double x, double y, double z, double interval, double magnification,
-                 List<Channel> channels, Map<String, String> details) {}
+                 List<Double> seconds, List<Channel> channels, Map<String, String> details) {}
 
     static Map<String, Image> read(Path root) {
         var dir = root.resolve("OME");
@@ -69,13 +69,36 @@ final class HcsOmeXml {
                 result.put(series.get(i).getAsString(), new Image(image.getAttribute("Name"),
                         quantity(pixels, "PhysicalSizeX", "µm", false), quantity(pixels, "PhysicalSizeY", "µm", false),
                         quantity(pixels, "PhysicalSizeZ", "µm", false), quantity(pixels, "TimeIncrement", "s", true),
-                        mag, List.copyOf(channels), Map.copyOf(details)));
+                        mag, planeTimes(pixels), List.copyOf(channels), Map.copyOf(details)));
             }
             return Map.copyOf(result);
         } catch (Exception error) {
             LoggerFactory.getLogger(HcsOmeXml.class).warn("Ignoring unreadable optional OME-XML in {}", root, error);
             return Map.of();
         }
+    }
+
+    private static List<Double> planeTimes(Element pixels) {
+        int frames;
+        try { frames = Integer.parseInt(pixels.getAttribute("SizeT")); }
+        catch (NumberFormatException ignored) { return List.of(); }
+        var planes = children(pixels, "Plane");
+        if (frames < 2 || planes.size() < frames) return List.of();
+        var times = new double[frames];
+        java.util.Arrays.fill(times, Double.POSITIVE_INFINITY);
+        for (var plane : planes) {
+            try {
+                int t = Integer.parseInt(plane.getAttribute("TheT"));
+                var unit = plane.getAttribute("DeltaTUnit");
+                double seconds = Double.parseDouble(plane.getAttribute("DeltaT")) * HcsPyramid.unitFactor(unit.isEmpty() ? "s" : unit, true);
+                if (t >= 0 && t < frames && Double.isFinite(seconds)) times[t] = Math.min(times[t], seconds);
+            } catch (NumberFormatException ignored) {
+                // Plane acquisition time is optional.
+            }
+        }
+        for (int i = 0; i < frames; i++)
+            if (!Double.isFinite(times[i]) || i > 0 && times[i] <= times[i - 1]) return List.of();
+        return java.util.Arrays.stream(times).boxed().toList();
     }
 
     private static double quantity(Element element, String attribute, String defaultUnit, boolean time) {

@@ -26,6 +26,7 @@ final class HcsUi {
     static final String OPEN_PICO = "Open PICO experiment.db";
     static final String OPEN_INCUCYTE = "Open Incucyte";
     private static final String LAST_PLATE_PARENT = "ci-hcs-last-plate-parent";
+    private static final String LAST_INCUCYTE_FOLDER = "ci-hcs-last-incucyte-folder";
     static final ButtonType SAVE_STEP = new ButtonType("Save Step", ButtonBar.ButtonData.OK_DONE);
 
     static Node icon(String kind, int size) {
@@ -217,27 +218,33 @@ final class HcsUi {
     }
 
     static void chooseIncucyte(Window owner, java.nio.file.Path root, java.util.function.Consumer<java.net.URI> selected) {
-        var chooser = new javafx.stage.DirectoryChooser();
-        chooser.setTitle("Open Incucyte archive folder");
-        var initial = initialPlateFolder(root);
+        var chooser = new javafx.stage.FileChooser();
+        chooser.setTitle("Open Incucyte archive");
+        chooser.getExtensionFilters().setAll(new javafx.stage.FileChooser.ExtensionFilter("Incucyte archive (*.icarch)", "*.icarch", "*.ICARCH"));
+        var preferences = qupath.lib.gui.prefs.PathPrefs.getUserPreferences();
+        var initial = savedFolder(preferences.get(LAST_INCUCYTE_FOLDER, ""));
+        if (initial == null) initial = root != null && IncucytePlate.isInput(root) ? root : initialPlateFolder(root);
         if (initial != null) chooser.setInitialDirectory(initial.toFile());
-        var choice = chooser.showDialog(owner);
+        var choice = chooser.showOpenDialog(owner);
         if (choice == null) return;
+        var archive = choice.toPath().getParent();
         var task = new javafx.concurrent.Task<java.util.List<String>>() {
-            @Override protected java.util.List<String> call() throws Exception { return IncucytePlate.plateIds(choice.toPath()); }
+            @Override protected java.util.List<String> call() throws Exception { return IncucytePlate.plateIds(archive); }
         };
         task.setOnFailed(event -> error(owner, new java.io.IOException(HcsIntegrity.message(task.getException()), task.getException())));
         task.setOnSucceeded(event -> {
             var ids = task.getValue();
-            if (ids.size() == 1) selected.accept(IncucytePlate.location(choice.toPath(), ids.getFirst()));
+            preferences.put(LAST_INCUCYTE_FOLDER, archive.toString());
+            if (ids.size() == 1) selected.accept(IncucytePlate.location(archive, ids.getFirst()));
             else {
-                var dialog = new javafx.scene.control.ChoiceDialog<>(ids.getFirst(), ids);
+                var marker = choice.getName().replaceFirst("(?i)\\.icarch$", "");
+                var dialog = new javafx.scene.control.ChoiceDialog<>(ids.contains(marker) ? marker : ids.getFirst(), ids);
                 dialog.initOwner(owner);
                 dialog.setTitle("Incucyte plates");
                 dialog.setHeaderText("Choose a plate from " + choice.getName());
                 dialog.setContentText("Plate ID");
                 windowIcon(dialog);
-                dialog.showAndWait().ifPresent(id -> selected.accept(IncucytePlate.location(choice.toPath(), id)));
+                dialog.showAndWait().ifPresent(id -> selected.accept(IncucytePlate.location(archive, id)));
             }
         });
         Thread.ofVirtual().start(task);
@@ -286,6 +293,11 @@ final class HcsUi {
 
     static java.nio.file.Path initialPlateFolder(java.nio.file.Path fallbackRoot) {
         var saved = qupath.lib.gui.prefs.PathPrefs.getUserPreferences().get(LAST_PLATE_PARENT, "");
+        var folder = savedFolder(saved);
+        return folder == null ? plateParent(fallbackRoot) : folder;
+    }
+
+    private static java.nio.file.Path savedFolder(String saved) {
         if (!saved.isBlank()) {
             try {
                 var old = java.nio.file.Path.of(saved);
@@ -294,7 +306,7 @@ final class HcsUi {
                 // Use the active plate when the saved path is no longer available.
             }
         }
-        return plateParent(fallbackRoot);
+        return null;
     }
 
     private static java.nio.file.Path plateParent(java.nio.file.Path root) {
