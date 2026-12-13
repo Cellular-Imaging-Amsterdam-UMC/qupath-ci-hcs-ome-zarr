@@ -17,15 +17,25 @@ import java.util.Map;
 final class HcsOmeXml {
     record Channel(String name, Integer color, String excitation, String emission) {}
     record Image(String name, double x, double y, double z, double interval, double magnification,
-                 List<Double> seconds, List<Channel> channels, Map<String, String> details) {}
+                 List<Double> seconds, List<Channel> channels, Map<String, String> details, Element element) {}
 
-    static Map<String, Image> read(Path root) {
+    // Reopening a field must not parse thousands of plate images again.
+    private record Index(Path root, long size, long modified, long seriesTime, Map<String,Image> images) {}
+    private static volatile Index last;
+
+    static synchronized Map<String, Image> read(Path root) {
         var dir = root.resolve("OME");
         var xml = dir.resolve("METADATA.ome.xml");
-        if (!Files.isRegularFile(xml) || !Files.isRegularFile(dir.resolve(".zattrs"))) return Map.of();
+        if (!Files.isRegularFile(xml)) return Map.of();
         try {
-            var series = HcsPlate.attributes(dir).getAsJsonArray("series");
-            if (series == null || Files.size(xml) > 32L * 1024 * 1024) return Map.of();
+            var idx = dir.resolve(".zattrs");
+            long size=Files.size(xml), modified=Files.getLastModifiedTime(xml).toMillis();
+            long seriesTime=Files.isRegularFile(idx)?Files.getLastModifiedTime(idx).toMillis():-1;
+            if (size > 32L * 1024 * 1024) return Map.of();
+            var cached=last;
+            if(cached!=null && cached.root.equals(root) && cached.size==size && cached.modified==modified
+                    && cached.seriesTime==seriesTime) return cached.images;
+            var series = seriesTime < 0 ? null : HcsPlate.attributes(dir).getAsJsonArray("series");
             var factory = DocumentBuilderFactory.newDefaultInstance();
             factory.setNamespaceAware(true);
             factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -35,7 +45,29 @@ final class HcsOmeXml {
             factory.setExpandEntityReferences(false);
             var document = factory.newDocumentBuilder().parse(xml.toFile());
             var images = document.getElementsByTagNameNS("*", "Image");
-            if (images.getLength() != series.size()) return Map.of();
+            if (series != null && images.getLength() != series.size()) return Map.of();
+            var paths = new HashMap<String,String>();
+            if (series==null) {
+                var plate=HcsPlate.attributes(root).getAsJsonObject("plate");
+                var wells=new HashMap<String,String>();
+                for(var element:plate.getAsJsonArray("wells")){
+                    var well=element.getAsJsonObject();
+                    wells.put(well.get("rowIndex").getAsInt()+":"+well.get("columnIndex").getAsInt(),well.get("path").getAsString());
+                }
+                var plates=children(document.getDocumentElement(),"Plate");
+                if (plates.size()!=1) return Map.of();
+                for(var well:children(plates.getFirst(),"Well")){
+                    var base=wells.get(well.getAttribute("Row")+":"+well.getAttribute("Column"));
+                    if(base==null)continue;
+                    var samples=children(well,"WellSample");
+                    var entries=HcsPlate.attributes(HcsPlate.group(root,base)).getAsJsonObject("well").getAsJsonArray("images");
+                    if(entries.size()!=samples.size())continue;
+                    for(int j=0;j<samples.size();j++){
+                        var ref=child(samples.get(j),"ImageRef");
+                        if(ref!=null)paths.put(ref.getAttribute("ID"),base+"/"+entries.get(j).getAsJsonObject().get("path").getAsString());
+                    }
+                }
+            }
             var objectives = document.getElementsByTagNameNS("*", "Objective");
             var magnifications = new HashMap<String, Double>();
             for (int i = 0; i < objectives.getLength(); i++) {
@@ -43,8 +75,10 @@ final class HcsOmeXml {
                 magnifications.put(objective.getAttribute("ID"), number(objective.getAttribute("NominalMagnification")));
             }
             var result = new LinkedHashMap<String, Image>();
-            for (int i = 0; i < series.size(); i++) {
+            for (int i = 0; i < images.getLength(); i++) {
                 var image = (Element) images.item(i);
+                var path=series==null ? paths.get(image.getAttribute("ID")) : series.get(i).getAsString();
+                if(path==null)continue;
                 var pixels = child(image, "Pixels");
                 if (pixels == null) continue;
                 var channels = new ArrayList<Channel>();
@@ -66,15 +100,48 @@ final class HcsOmeXml {
                 }
                 var objective = child(image, "ObjectiveSettings");
                 var mag = objective == null ? Double.NaN : magnifications.getOrDefault(objective.getAttribute("ID"), Double.NaN);
-                result.put(series.get(i).getAsString(), new Image(image.getAttribute("Name"),
+                result.put(path, new Image(image.getAttribute("Name"),
                         quantity(pixels, "PhysicalSizeX", "µm", false), quantity(pixels, "PhysicalSizeY", "µm", false),
                         quantity(pixels, "PhysicalSizeZ", "µm", false), quantity(pixels, "TimeIncrement", "s", true),
-                        mag, planeTimes(pixels), List.copyOf(channels), Map.copyOf(details)));
+                        mag, planeTimes(pixels), List.copyOf(channels), Map.copyOf(details), image));
             }
-            return Map.copyOf(result);
+            last=new Index(root,size,modified,seriesTime,Map.copyOf(result));
+            return last.images;
         } catch (Exception error) {
             LoggerFactory.getLogger(HcsOmeXml.class).warn("Ignoring unreadable optional OME-XML in {}", root, error);
             return Map.of();
+        }
+    }
+
+    static String acquisitionXml(Image image) throws Exception {
+        var src=image.element();
+        synchronized(src.getOwnerDocument()){
+            var original=src.getOwnerDocument().getDocumentElement();
+            var doc=DocumentBuilderFactory.newDefaultInstance().newDocumentBuilder().newDocument();
+            var root=doc.createElementNS(original.getNamespaceURI(),"OME");
+            doc.appendChild(root);
+            var ref=child(src,"InstrumentRef");
+            var instruments=children(original,"Instrument");
+            for(var i:instruments)if(instruments.size()==1 || ref!=null && ref.getAttribute("ID").equals(i.getAttribute("ID")))
+                root.appendChild(doc.importNode(i,true));
+            var copy=(Element)doc.importNode(src,true);
+            root.appendChild(copy);
+            var pixels=child(copy,"Pixels");
+            if(pixels!=null)for(var name:List.of("BinData","TiffData","Plane"))
+                children(pixels,name).forEach(pixels::removeChild);
+            var refs=new java.util.HashSet<String>();
+            var links=src.getElementsByTagNameNS("*","AnnotationRef");
+            for(int i=0;i<links.getLength();i++)refs.add(((Element)links.item(i)).getAttribute("ID"));
+            if(!refs.isEmpty())for(var fields:children(original,"StructuredAnnotations")){
+                var out=doc.createElementNS(root.getNamespaceURI(),"StructuredAnnotations");
+                for(var map:children(fields,"MapAnnotation"))if(refs.contains(map.getAttribute("ID")))
+                    out.appendChild(doc.importNode(map,true));
+                if(out.hasChildNodes())root.appendChild(out);
+            }
+            var output=new java.io.StringWriter();
+            javax.xml.transform.TransformerFactory.newDefaultInstance().newTransformer().transform(
+                    new javax.xml.transform.dom.DOMSource(doc),new javax.xml.transform.stream.StreamResult(output));
+            return output.toString();
         }
     }
 

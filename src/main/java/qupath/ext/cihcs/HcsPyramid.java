@@ -20,6 +20,8 @@ final class HcsPyramid implements HcsPixels {
     private final int[] shape;
     private final double[] globalScale;
     private final boolean calibratedScale;
+    private record Block(int level, int[] start, int[] shape, Object samples) {}
+    private java.lang.ref.SoftReference<Block> cached = new java.lang.ref.SoftReference<>(null);
 
     HcsPyramid(Path group) throws IOException {
         try {
@@ -41,7 +43,7 @@ final class HcsPyramid implements HcsPixels {
             var items = new ArrayList<Level>();
             for (var entry : multiscale.getAsJsonArray("datasets")) {
                 var dataset = entry.getAsJsonObject();
-                var array = ZarrArray.open(HcsPlate.group(group, dataset.get("path").getAsString()));
+                var array = HcsZarr.openArray(HcsPlate.group(group, dataset.get("path").getAsString()));
                 var size = array.getShape();
                 if (size.length != axes.size()) throw new IOException("Zarr dimensions do not match the declared axes.");
                 var scale = scale(dataset.getAsJsonArray("coordinateTransformations"));
@@ -98,7 +100,33 @@ final class HcsPyramid implements HcsPixels {
         set(size, "y", height);
         set(size, "x", width);
         try {
-            return levels.get(level).array().read(size, offset);
+            var array=levels.get(level).array();
+            int[] chunk=array.getChunks();
+            long bytes=Character.digit(array.getDataType().name().charAt(1),10);
+            var start=new int[size.length];
+            var extent=new int[size.length];
+            for(int i=0;i<chunk.length;i++){
+                start[i]=offset[i]/chunk[i]*chunk[i];
+                extent[i]=Math.min(chunk[i],array.getShape()[i]-start[i]);
+                if(offset[i]+size[i]>start[i]+extent[i] || bytes>(64L<<20)/chunk[i])
+                    return array.read(size,offset);
+                bytes*=chunk[i];
+            }
+            if(java.util.Arrays.equals(size,extent))return array.read(size,offset);
+            Block block;
+            synchronized(this) {
+                block=cached.get();
+                if(block==null || block.level!=level || !java.util.Arrays.equals(start,block.start)) {
+                    block=new Block(level,start,extent,array.read(extent,start));
+                    cached=new java.lang.ref.SoftReference<>(block);
+                }
+            }
+            int first=0;
+            for(int i=0;i<size.length;i++)first=first*block.shape[i]+offset[i]-start[i];
+            var pixels=java.lang.reflect.Array.newInstance(block.samples.getClass().getComponentType(),height*width);
+            for(int row=0;row<height;row++)
+                System.arraycopy(block.samples,first+row*extent[index("x")],pixels,row*width,width);
+            return pixels;
         } catch (ucar.ma2.InvalidRangeException | RuntimeException error) {
             throw new IOException("Could not read the requested Zarr region.", error);
         }

@@ -11,6 +11,14 @@ import java.util.ArrayList;
 
 /** One project entry per field, using a relocatable plate URI and the field path. */
 public final class HcsServerBuilder implements ImageServerBuilder<BufferedImage> {
+    /** Return the selected field only. Keep the plate URI for project relocation. */
+    public static String acquisitionXml(ImageServer<?> server) throws Exception {
+        if (!(server instanceof HcsImageServer hcs) || hcs.group()==null) return null;
+        var local=hcs.group().resolve("OME/METADATA.ome.xml");
+        if(java.nio.file.Files.isRegularFile(local))return java.nio.file.Files.readString(local);
+        var image=hcs.plate().omeImages().get(hcs.field().path());
+        return image==null ? null : HcsOmeXml.acquisitionXml(image);
+    }
     static final String FIELD_ARG = "--hcs-field";
     static final String INCUCYTE_ARG = "--incucyte-plate";
 

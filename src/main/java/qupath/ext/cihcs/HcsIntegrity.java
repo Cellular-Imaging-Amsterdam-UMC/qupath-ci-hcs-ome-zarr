@@ -70,7 +70,7 @@ final class HcsIntegrity {
     }
 
     private static void validateArray(Path path, int channelAxis, BooleanSupplier cancelled) throws IOException {
-        var array = ZarrArray.open(path);
+        var array = HcsZarr.openArray(path);
         var shape = array.getShape();
         var chunks = array.getChunks();
         var grid = new int[shape.length];
@@ -90,6 +90,7 @@ final class HcsIntegrity {
         var separator = array.getDimensionSeparator().getSeparatorChar();
         var compressor = array.getCompressor();
         boolean blosc = "blosc".equals(compressor.getId());
+        boolean zstd = HcsZarr.zstd(path);
         var decoded = blosc ? ByteBuffer.allocate(length) : null;
         var counter = new DecodedLength(length);
         while (true) {
@@ -97,7 +98,8 @@ final class HcsIntegrity {
             var joiner = new StringJoiner(separator);
             for (int coordinate : coordinates) joiner.add(Integer.toString(coordinate));
             var key = joiner.toString();
-            try (var input = Files.newInputStream(path.resolve(key))) {
+            try (var raw = Files.newInputStream(path.resolve(key));
+                 var input = zstd ? new io.airlift.compress.zstd.ZstdInputStream(raw) : raw) {
                 if (blosc) {
                     // jzarr's Blosc wrapper discards the decoder return code. Check it explicitly.
                     var encoded = input.readNBytes(Math.addExact(length, JBlosc.OVERHEAD + 1));

@@ -1,5 +1,7 @@
 # CI HCS for QuPath
 
+Read standalone Zstandard chunks in HCS arrays, reuse one bounded decoded chunk, and match plate XML to well samples when the OME series index is absent. [Storage guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#compact-storage)
+
 [QuPath CI catalog and documentation](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/)
 
 Browse local ImageXpress Pico experiments and OME-Zarr 0.4 high-content screening plates in QuPath 0.7.0. Install the release JAR in the QuPath extensions directory and restart QuPath. The readers use QuPath's bundled JZarr and SQLite JDBC libraries.
