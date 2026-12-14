@@ -56,6 +56,7 @@ public final class CIHcsExtension implements QuPathExtension {
             browser.chooseIncucyte();
         });
         menu.getItems().addAll(open, experiment, incucyte, quality);
+        CiGuide.install(gui, menu);
     }
 
     static HcsPlate selectedPlate(QuPathGUI gui) {

@@ -19,3 +19,13 @@ ImageXpress Pico sources accept the experiment folder, experiment.db or a compan
 
 CI HCS 0.1.15+ reads Incucyte archive folders containing `EssenFiles/ScanData`, or their `.icarch` markers. An archive with multiple plate IDs needs the specific location selected in the editor, for example `file:///T:/data/archive/#incucyte=2516`. Use the source plate map when available. It supplies default treatment codes and records the original conditions on the project images. Each field is one T series with the actual elapsed times from its plate's scans. Keep time and replicate IDs in analyses. Missing TIFFs remain blank in the viewer timeline, but a field with missing or unreadable time/channel planes is skipped by HCS Plate and reported in `hcs-input.json`. `HCS_PLATE_QUALITY` reports the readable frames in `timepoints.csv` and summarizes image metrics across time in its heatmaps.
 Use `HCS_PLATE_QUALITY` Results to inspect plots, text and CSV-backed metrics in `plate-quality.html`.
+
+Use the smallest suitable resolution for overviews. HCS branches in CI Workflow 0.1.21 use up to four levels with Blosc Zstandard, usually one chunk per field and time point up to 64 MiB. Keep in-place OMERO data in place.
+
+
+## Reference
+
+https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.html#hcs-ome-zarr
+
+- HCS_PLATE (source → IMAGES, OBJECTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-hcs-plate
+- HCS_PLATE_QUALITY (IMAGES, OBJECTS → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-hcs-plate-quality

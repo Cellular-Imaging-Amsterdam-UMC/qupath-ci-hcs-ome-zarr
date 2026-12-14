@@ -84,7 +84,7 @@ final class PlateBrowser extends VBox {
         calibrationButton.setOnAction(event -> chooseCalibration());
         closePlateButton.setDisable(true);
         closePlateButton.setOnAction(event -> closePlate());
-        var actions = new VBox(5, openPlateButtons, HcsUi.buttonRow(mapButton, overviewButton),
+        var actions = new VBox(5, openPlateButtons, HcsUi.buttonRow(mapButton, overviewButton, CiGuide.help()),
                 HcsUi.buttonRow(typeButton, calibrationButton, closePlateButton));
 
         tree.setShowRoot(false);
