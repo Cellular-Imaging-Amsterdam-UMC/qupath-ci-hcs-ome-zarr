@@ -352,6 +352,15 @@ final class HcsPlateOverview extends VBox {
         return new WellTile(button, image);
     }
 
+    void highlight(Map<String, HcsSelection.Cell> cells) {
+        var selected = javafx.css.PseudoClass.getPseudoClass("marked");
+        tiles.forEach((id, tile) -> {
+            boolean marked = cells.getOrDefault(id, HcsSelection.EMPTY).selected();
+            tile.button().pseudoClassStateChanged(selected, marked);
+            tile.button().setAccessibleText(id + (marked ? " selected" : " not selected"));
+        });
+    }
+
     void setShowing(boolean showing) {
         if (this.showing == showing) return;
         this.showing = showing;

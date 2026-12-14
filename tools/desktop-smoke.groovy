@@ -491,6 +491,10 @@ try {
         def well = pane.lookupAll('.toggle-button').find { it.accessibleText == 'A01' } as ToggleButton
         def second = pane.lookupAll('.toggle-button').find { it.accessibleText == 'B01' } as ToggleButton
         assert well && second
+        assert well.styleClass.contains("ci-hcs-acquired")
+        assert second.styleClass.contains("ci-hcs-acquired")
+        assert pane.lookup(".tab-pane").tabs.any { it.text == "Plate overview" }
+        assert control(pane, ".button", "Select acquired").graphic
         well.fire()
         second.fire()
         assert well.selected && second.selected

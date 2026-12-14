@@ -6,6 +6,10 @@ Read standalone Zstandard chunks in HCS arrays, reuse one bounded decoded chunk,
 
 Browse local ImageXpress Pico experiments and OME-Zarr 0.4 high-content screening plates in QuPath 0.7.0. Install the release JAR in the QuPath extensions directory and restart QuPath. The readers use QuPath's bundled JZarr and SQLite JDBC libraries.
 
+## Choose wells in CI Workflow
+
+In HCS Plate settings, switch between Plate map, Plate overview and Well list. Open Plate overview to load thumbnails on demand. The displayed plate determines which wells have images. Teal tiles contain images, grey tiles have no data and a mint outline marks selected wells. Select acquired replaces the selection with all wells that have data on this plate. Use Select wells to toggle a well or Assign content to edit its condition. Changes apply to the shared template across replicates. Save Step commits the selection.
+
 ## Browse a plate
 
 In **Plates**, the **Plate map…** and **Plate overview** buttons share a full-width row beneath the open buttons. **Image type…**, **Calibration…** and **Close plate** share the row below.

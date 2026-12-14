@@ -40,6 +40,48 @@ final class PlateEditor {
     private HcsSources.Layout layout;
     private JsonObject saved;
     private boolean updatePending;
+    private final Tab overviewTab = new Tab("Plate overview");
+    private HcsPlateOverview overview;
+    private HcsPlate shown;
+    private final Tab mapTab = new Tab("Plate map");
+
+    private void updateOverview() {
+        var source = plates.getValue();
+        var current = source == null ? null : source.plate();
+        if (shown != current) {
+            if (overview != null) overview.setShowing(false);
+            shown = current;
+            overview = null;
+            overviewTab.setContent(null);
+        }
+        overviewTab.setDisable(current == null);
+        if (!overviewTab.isSelected() || current == null) {
+            if (overview != null) overview.setShowing(false);
+            return;
+        }
+        if (overview == null) {
+            overview = new HcsPlateOverview(current, command -> Thread.ofVirtual().start(command), 0,
+                    (well, time) -> {
+                        var button = wells.get(well.id());
+                        if (button != null) button.fire();
+                    });
+            overviewTab.setContent(overview);
+        }
+        if (selection != null) overview.highlight(selection.cells);
+        overview.setShowing(true);
+    }
+
+    private void plateChanged() {
+        updatePlateSummary();
+        updateOverview();
+        var current = plates.getValue();
+        for (var item : wells.entrySet()) {
+            var styles = item.getValue().getStyleClass();
+            styles.removeAll("ci-hcs-acquired", "ci-hcs-no-image");
+            styles.add(current != null && current.plate() != null && current.plate().wells().containsKey(item.getKey())
+                    ? "ci-hcs-acquired" : "ci-hcs-no-image");
+        }
+    }
 
     private PlateEditor(Window owner, JsonObject settings, HcsPlate initialPlate) {
         dialog = HcsUi.dialog(owner, "HCS Plate · Workflow settings");
@@ -65,7 +107,7 @@ final class PlateEditor {
         plates.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(plates, Priority.ALWAYS);
         removePlate.setOnAction(event -> perform(this::removeSelectedPlate));
-        plates.valueProperty().addListener((obs, previous, next) -> updatePlateSummary());
+        plates.valueProperty().addListener((obs, previous, next) -> plateChanged());
         var sourceRow = new HBox(10, plates, removePlate);
         sourceRow.setAlignment(Pos.CENTER_LEFT);
         sourceRow.visibleProperty().bind(javafx.beans.binding.Bindings.isNotEmpty(plates.getItems()));
@@ -96,7 +138,16 @@ final class PlateEditor {
                 if (entry.getValue().selected()) entry.setValue(new HcsSelection.Cell(true, code));
             refresh();
         }));
-        var tools = new FlowPane(12, 6, selectMode, contentsMode, content, apply);
+        var acquired = action("Select acquired", "plate", () -> {
+            var current=plates.getValue();
+            if(current==null || current.plate()==null)return;
+            selection.cells.replaceAll((id,cell) -> new HcsSelection.Cell(
+                    current.plate().wells().containsKey(id),cell.content()));
+            refresh();
+        });
+        acquired.setTooltip(new Tooltip("Replace the shared selection with wells acquired on the displayed plate."));
+        templateButtons.add(acquired);
+        var tools = new FlowPane(12, 6, selectMode, contentsMode, content, apply, acquired);
         importCells.setId("ci-hcs-import-labels");
         importCells.setTooltip(new Tooltip("Create cells from a cell mask, with nucleus and cytoplasm data when available."
                 + " When no cells can be created, import the other available OME-Zarr labels as detections."));
@@ -108,15 +159,20 @@ final class PlateEditor {
         grid.setVgap(4);
         grid.setPadding(new Insets(8));
         var mapScroll = HcsUi.scroll(grid);
-        var tabs = new TabPane(new Tab("Plate map", mapScroll), new Tab("Well list", table));
+        mapTab.setContent(mapScroll);
+        overviewTab.setId("ci-hcs-workflow-overview-tab");
+        overviewTab.setDisable(true);
+        var tabs = new TabPane(mapTab, overviewTab, new Tab("Well list", table));
+        overviewTab.selectedProperty().addListener((o, a, b) -> updateOverview());
+        dialog.setOnHidden(event -> { if (overview != null) overview.setShowing(false); });
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         configureTable();
-        var hint = new Label("E = empty · CTL = control · C1, C2, … = compounds. Only wells marked for selection are forwarded.");
+        var hint = new Label("Teal = images on this plate · grey = no images · mint outline = selected. E = unassigned · CTL = control · C1, C2, … = compounds. Click wells in either view.");
         hint.setWrapText(true);
         var labelHint = new Label("A cell mask creates cells. Other available masks become detections when no cells can be created.");
         labelHint.setWrapText(true);
         status.setWrapText(true);
-        body = new VBox(10, HcsUi.heading("HCS Plate"), sourceRow, choose, source, templates, tools, tabs, importCells, labelHint, hint, status);
+        body = new VBox(10, new HBox(10, HcsUi.heading("HCS Plate"), CiGuide.help("hcs-plate")), sourceRow, choose, source, templates, tools, tabs, importCells, labelHint, hint, status);
         VBox.setVgrow(tabs, Priority.ALWAYS);
         pane.setContent(body);
         if (settings.has("platePath") || settings.has("platePaths")) perform(() -> restore(settings));
@@ -238,7 +294,7 @@ final class PlateEditor {
                 .noneMatch(HcsPlate::hasZarrLabels));
         dialog.getDialogPane().lookupButton(HcsUi.SAVE_STEP)
                 .setDisable(selection == null || selection.selectedCount() == 0);
-        updatePlateSummary();
+        plateChanged();
         if (selection == null) { status.setText(""); return; }
         for (var entry : wells.entrySet()) {
             var id = entry.getKey();
@@ -250,7 +306,7 @@ final class PlateEditor {
             if (value.content().equals("CTL")) button.getStyleClass().add("ci-hcs-control");
             else if (!value.content().equals("E")) button.getStyleClass().add("ci-hcs-compound");
             var condition = condition(id);
-            button.setTooltip(new Tooltip(id + " · " + value.content() + " · " + acquiredCount(id)
+            button.setTooltip(new Tooltip(id + " · " + (button.getStyleClass().contains("ci-hcs-acquired") ? "Images" : "No images") + " · " + value.content() + " · " + acquiredCount(id)
                     + " / " + plates.getItems().size() + " plates with images" + (condition == null ? "" : "\n" + condition)));
         }
         if (!updatePending) {

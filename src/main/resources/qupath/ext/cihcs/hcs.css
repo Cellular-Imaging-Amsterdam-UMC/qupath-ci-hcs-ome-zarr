@@ -28,3 +28,16 @@
     -fx-font-size: 9px; -fx-text-fill: #f0fff8; -fx-background-color: #20302fee;
     -fx-padding: 0 2; -fx-background-radius: 3;
 }
+
+/* Availability belongs to the displayed replicate. Selection belongs to the shared template. */
+.ci-hcs-well.ci-hcs-acquired, .ci-hcs-well.ci-hcs-acquired:selected {
+    -fx-background-color: #145f62; -fx-text-fill: #f0fffa;
+}
+.ci-hcs-well.ci-hcs-no-image, .ci-hcs-well.ci-hcs-no-image:selected {
+    -fx-background-color: #44494d; -fx-text-fill: #d3d9dc; -fx-opacity: 1;
+}
+.ci-hcs-well.ci-hcs-acquired.ci-hcs-control { -fx-text-fill: #ffe192; -fx-font-weight: bold; }
+.ci-hcs-well.ci-hcs-acquired.ci-hcs-compound { -fx-text-fill: #c1e1ff; -fx-font-weight: bold; }
+.ci-hcs-well.ci-hcs-acquired:selected, .ci-hcs-well.ci-hcs-no-image:selected,
+.ci-hcs-overview-well:marked { -fx-border-color: #82f6c2; -fx-border-width: 2; }
+.ci-hcs-well.ci-hcs-acquired:hover { -fx-background-color: #227879; }
