@@ -31,3 +31,5 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - HCS_PLATE_QUALITY (IMAGES, OBJECTS → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-hcs-plate-quality
 
 In HCS Plate settings, Plate overview loads thumbnails for the displayed replicate. Plate map uses teal for acquired wells, grey for missing data and a mint outline for selection. Select acquired replaces the selection with the displayed plate's acquired wells. The selection applies across replicates. Switching the displayed replicate does not replace the selection.
+
+HCS Plate Quality uses a system sans-serif font in its report and chart labels. The embedded viewer also styles older saved reports.

@@ -1,5 +1,7 @@
 # CI HCS for QuPath
 
+HCS Plate Quality uses a system sans-serif font in its report and chart labels. The embedded viewer also styles older saved reports.
+
 Read standalone Zstandard chunks in HCS arrays, reuse one bounded decoded chunk, and match plate XML to well samples when the OME series index is absent. [Storage guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#compact-storage)
 
 [QuPath CI catalog and documentation](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/)

@@ -63,6 +63,10 @@ public final class WorkflowHcsPlateQuality {
         if (!Files.isRegularFile(report)) throw new IllegalArgumentException("The HCS quality report is unavailable.");
         var dialog = HcsUi.<Void>dialog(owner, "HCS Plate Quality results");
         var web = new WebView();
+        // Archived reports can predate the system-ui fallback for JavaFX WebKit.
+        String css="html,body,button,select,input,option,svg text{font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif!important}body{font-size:13px!important}";
+        web.getEngine().setUserStyleSheetLocation("data:text/css;base64,"+
+                java.util.Base64.getEncoder().encodeToString(css.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         web.setContextMenuEnabled(false);
         web.getEngine().load(report.toUri().toASCIIString());
         var folder = HcsUi.button("Open report folder", "open");
