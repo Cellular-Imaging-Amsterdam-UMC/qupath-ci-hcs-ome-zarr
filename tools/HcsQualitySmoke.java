@@ -61,8 +61,17 @@ public final class HcsQualitySmoke {
 
         var damaged = images.stream().filter(e -> "A01".equals(e.getMetadata().get(HcsProjects.WELL))).findFirst().orElseThrow();
         var output = Files.createTempDirectory(work, "qc-no-usable-selection-");
-        var forwarded = WorkflowHcsPlateQuality.run(null, project, List.of(damaged), new JsonObject(), output, () -> false, (p, m) -> {});
-        check(forwarded.isEmpty(), "damaged image is not forwarded to later workflow steps");
+        // A workflow must stop if every selected field is damaged. The report
+        // renderer can still describe such a selection for manual inspection.
+        try {
+            WorkflowHcsPlateQuality.run(null, project, List.of(damaged), new JsonObject(), output, () -> false, (p, m) -> {});
+            throw new AssertionError("A damaged-only selection must not continue");
+        } catch (IllegalArgumentException ex) {
+            check(ex.getMessage().contains("No readable HCS plate fields"), "explain the unusable selection");
+        }
+        var empty=HcsQuality.entries(List.of(damaged),Set.of(),48,()->false,(p,m)->{});
+        check(empty.fields().isEmpty(),"damaged field excluded");
+        HcsQualityReport.write(empty,output,48);
         var html = Files.readString(output.resolve("plate-quality.html"));
         check(html.contains("A01 / Field 0") && html.contains("\"fields\":[]"), "Results available with no usable selection");
         System.out.println("HCS_QUALITY_INTEGRITY_OK");

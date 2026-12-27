@@ -10,6 +10,11 @@ import java.nio.file.Path;
 public final class HcsPicoSmoke {
     public static void main(String[] args) throws Exception {
         var cells = HcsPlate.open(Path.of(args[0]));
+        check(cells==HcsPlate.open(cells.root()),"reuse unchanged plate index");
+        check(cells.pico().tiles(cells.field("A/1/0"))==cells.pico().tiles(cells.field("A/1/1")),
+                "field readers in one well share a tile index");
+        check(cells.pico().tiles(cells.field("A/1/0"))!=cells.pico().tiles(cells.field("B/1/0")),
+                "different wells never share tile coordinates");
         var screen = HcsPlate.open(Path.of(args[1]).resolve("images-0.db"));
         var zarr = HcsPlate.open(Path.of(args[2]));
         var work = Path.of(args[3]);

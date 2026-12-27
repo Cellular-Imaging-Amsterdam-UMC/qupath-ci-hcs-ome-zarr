@@ -27,8 +27,10 @@ final class PicoPixels implements HcsPixels {
 
     private final PicoPlate plate;
     private final int fieldId;
-    private final Map<Plane, List<Tile>> tiles = new HashMap<>();
-    private final List<UnreadableTile> unreadableTiles = new ArrayList<>();
+    record WellIndex(Map<Plane,List<Tile>> tiles,List<UnreadableTile> unreadable,
+                     List<Resolution> resolutions,List<Integer> levels,int bytes,int bits,int depth,int count){}
+    private final Map<Plane,List<Tile>> tiles;
+    private final List<UnreadableTile> unreadableTiles;
     private final List<Resolution> resolutions;
     private final List<Integer> nativeLevels;
     private final Map<Path, FileChannel> stores = new ConcurrentHashMap<>();
@@ -39,8 +41,17 @@ final class PicoPixels implements HcsPixels {
 
     PicoPixels(PicoPlate plate, HcsPlate.Field field) throws IOException {
         this.plate = plate;
-        var acquisition = plate.acquisition();
         fieldId = Integer.parseInt(field.id());
+        var index=plate.tiles(field);
+        tiles=index.tiles();unreadableTiles=index.unreadable();
+        resolutions=index.resolutions();nativeLevels=index.levels();
+        byteCount=index.bytes();significantBits=index.bits();depth=index.depth();
+    }
+
+    static WellIndex load(PicoPlate plate,HcsPlate.Field field)throws IOException{
+        var acquisition=plate.acquisition();
+        var tiles=new HashMap<Plane,List<Tile>>();
+        var unreadableTiles=new ArrayList<UnreadableTile>();
         int bytes = 0, planes = 0, storedBits = 0;
         var levels = new TreeSet<Integer>();
         try (var connection = PicoPlate.connect(plate.index())) {
@@ -90,14 +101,14 @@ final class PicoPixels implements HcsPixels {
             throw new IOException("Could not read the tile index for Pico well " + field.well().id(), error);
         }
         if (!levels.contains(0)) throw new IOException("Missing full-resolution Pico tiles for well " + field.well().id());
-        nativeLevels = List.copyOf(levels);
-        resolutions = nativeLevels.stream().map(level -> {
+        var nativeLevels = List.copyOf(levels);
+        var resolutions = nativeLevels.stream().map(level -> {
             int factor = 1 << level;
             return new Resolution(Math.ceilDiv(acquisition.height(), factor), Math.ceilDiv(acquisition.width(), factor), factor);
         }).toList();
-        byteCount = bytes;
-        significantBits = storedBits;
-        depth = planes;
+        tiles.replaceAll((key,list)->List.copyOf(list));
+        int count=unreadableTiles.size()+tiles.values().stream().mapToInt(List::size).sum();
+        return new WellIndex(Map.copyOf(tiles),List.copyOf(unreadableTiles),resolutions,nativeLevels,bytes,storedBits,planes,count);
     }
 
     @Override public List<Resolution> resolutions() { return resolutions; }
@@ -190,18 +201,22 @@ final class PicoPixels implements HcsPixels {
         int count = x1 - x0;
         int rowBytes = count * byteCount;
         int rows = y1 - y0;
-        var pixels = ByteBuffer.allocate(Math.multiplyExact(rowBytes, rows)).order(ByteOrder.LITTLE_ENDIAN);
-        long origin = tile.offset + ((long) (z - tile.z) * tile.height + (y0 - tile.y)) * tile.width * byteCount;
-        if (count == tile.width) {
-            readFully(channel, pixels, origin);
-        } else {
-            for (int row = 0; row < rows; row++) {
-                pixels.limit((row + 1) * rowBytes);
-                readFully(channel, pixels, origin + ((long) row * tile.width + x0 - tile.x) * byteCount);
-            }
+        // For a clipped tile combine rows into a single bounded read. Do not fetch
+        // a huge intervening area from an unusually wide tile for a narrow ROI.
+        long stride=(long)tile.width*byteCount;
+        long span=(rows-1L)*stride+rowBytes;
+        int packed=Math.multiplyExact(rowBytes,rows);
+        boolean contiguous=span<=4_194_304L && span<=Math.max(262_144L,4L*packed);
+        var pixels=ByteBuffer.allocate(contiguous?(int)span:packed).order(ByteOrder.LITTLE_ENDIAN);
+        long origin=tile.offset+(((long)(z-tile.z)*tile.height+y0-tile.y)*tile.width+x0-tile.x)*byteCount;
+        if(contiguous)readFully(channel,pixels,origin);
+        else for(int row=0;row<rows;row++){
+            pixels.limit((row+1)*rowBytes);
+            readFully(channel,pixels,origin+row*stride);
         }
         pixels.flip();
-        for (int y = y0; y < y1; y++) {
+        for(int y=y0;y<y1;y++){
+            if(contiguous)pixels.position((int)((y-y0)*stride));
             int at = (x0 - left) * width + y - top;
             for (int x = x0; x < x1; x++, at += width)
                 values[at] = byteCount == 1 ? Byte.toUnsignedInt(pixels.get()) : Short.toUnsignedInt(pixels.getShort());

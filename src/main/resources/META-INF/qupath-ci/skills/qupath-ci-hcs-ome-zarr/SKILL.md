@@ -37,3 +37,7 @@ HCS Plate Quality uses a system sans-serif font in its report and chart labels. 
 ## Workflow review in 0.1.21
 
 CI Workflow 0.1.45 uses the planned field count per selected well, including replicates, for volume estimates in Check inputs. One readable field per well supplies example dimensions. Plate Quality reports an error if no readable original HCS fields are available. Connect the original plate images and use the Objects connection to include object counts.
+
+## Batch processing in 0.1.22
+
+For local ImageXpress Pico data, a bounded cache shares plate descriptors and the tile index for all fields of a well. It stores no pixels, open SQLite connections or shared file handles. Reopening checks file identity, size and modification time for the experiment and its image stores. Acquire into a separate directory and reopen a finished acquisition after edits. Reads spanning clipped tile rows use a single bounded block where practical. The integrity check still covers all native resolution levels.

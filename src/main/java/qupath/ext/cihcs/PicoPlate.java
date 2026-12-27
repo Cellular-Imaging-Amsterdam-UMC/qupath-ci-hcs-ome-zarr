@@ -51,9 +51,61 @@ final class PicoPlate {
                 || PIXEL_FILE.matcher(name.toString()).matches());
     }
 
-    static HcsPlate open(Path path) throws IOException {
+    // Only immutable descriptors are shared. Each field reader owns its file channels.
+    private record Stamp(long bytes,java.nio.file.attribute.FileTime modified,Object fileKey) {
+        static Stamp of(Path path) throws IOException {
+            var a=Files.readAttributes(path,java.nio.file.attribute.BasicFileAttributes.class);
+            return new Stamp(a.size(),a.lastModifiedTime(),a.fileKey());
+        }
+    }
+    private record Snapshot(Stamp index,List<Stamp> stores,HcsPlate plate) {
+        boolean current(Stamp now)throws IOException {
+            if(!index.equals(now))return false;
+            var times=plate.pico().timepoints;
+            for(int i=0;i<times.size();i++)
+                if(!stores.get(i).equals(Stamp.of(times.get(i).store())))return false;
+            return true;
+        }
+    }
+    private static final Map<Path,Snapshot> RECENT=new LinkedHashMap<>(4,.75f,true);
+    private final Map<Integer,PicoPixels.WellIndex> wellIndices=new LinkedHashMap<>(32,.75f,true);
+    private int cachedTiles;
+
+    synchronized PicoPixels.WellIndex tiles(HcsPlate.Field field) throws IOException {
+        int key=zone(field.well());
+        var cached=wellIndices.get(key);
+        if(cached!=null)return cached;
+        var loaded=PicoPixels.load(this,field);
+        int limit=300_000;
+        if(loaded.count()<=limit){
+            var it=wellIndices.values().iterator();
+            while(it.hasNext() && (cachedTiles+loaded.count()>limit || wellIndices.size()>=64)){
+                cachedTiles-=it.next().count();
+                it.remove();
+            }
+            wellIndices.put(key,loaded);
+            cachedTiles+=loaded.count();
+        }
+        return loaded;
+    }
+
+    static synchronized HcsPlate open(Path path) throws IOException {
         var index = (Files.isDirectory(path) ? path.resolve("experiment.db")
                 : path.resolveSibling("experiment.db")).toRealPath();
+        var stamp=Stamp.of(index);
+        var cached=RECENT.get(index);
+        if(cached!=null && cached.current(stamp))return cached.plate();
+        RECENT.remove(index);
+        var plate=read(index);
+        var stores=new ArrayList<Stamp>();
+        for(var t:plate.pico().timepoints)stores.add(Stamp.of(t.store()));
+        if(!stamp.equals(Stamp.of(index)))throw new IOException("Pico index changed while opening the plate. Reopen it.");
+        if(RECENT.size()>=2)RECENT.remove(RECENT.keySet().iterator().next());
+        RECENT.put(index,new Snapshot(stamp,List.copyOf(stores),plate));
+        return plate;
+    }
+
+    private static HcsPlate read(Path index)throws IOException{
         try (var connection = connect(index)) {
             var name = index.getParent().getFileName().toString();
             try (var statement = connection.createStatement();
