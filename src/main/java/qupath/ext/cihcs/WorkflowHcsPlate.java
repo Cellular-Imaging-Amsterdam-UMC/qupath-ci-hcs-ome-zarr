@@ -25,6 +25,15 @@ public final class WorkflowHcsPlate {
         return PlateEditor.show(owner, settings, CIHcsExtension.selectedPlate(gui));
     }
 
+    /** Count the actual planned fields, including replicates, without importing them. */
+    public static Map<String,Integer> fieldCounts(JsonObject settings, BooleanSupplier cancel) throws Exception {
+        var spec=HcsSources.read(settings);
+        var counts=new java.util.LinkedHashMap<String,Integer>();
+        for(var input:HcsSources.plans(spec,HcsSources.open(spec,cancel),new ArrayList<>(),cancel))
+            for(var pick:input.plan().picks())counts.merge(pick.field().well().id(),1,Integer::sum);
+        return counts;
+    }
+
     public static ImageData<BufferedImage> openExample(JsonObject settings) throws Exception {
         var spec = HcsSources.read(settings);
         var sources = HcsSources.open(spec, () -> false);

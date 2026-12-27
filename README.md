@@ -67,3 +67,7 @@ Use **Results** for the well heatmap, row and column plots and a text summary of
 Build with Java 25 using `./gradlew jar`. An existing Standalone Full app directory can be passed as `-PqupathAppDir=PATH`. On Windows, use `gradlew.bat`. See the test scripts in `tools` for read-only checks against sample HCS plates.
 
 The NGFF reader supports local OME-Zarr 0.4 plates with Zarr v2 arrays and spatial pyramids. Label overlays require a matching image grid. Remote stores, Zarr v3 and spatial mosaics are outside this release.
+
+## Workflow review in 0.1.21
+
+CI Workflow 0.1.45 uses the planned field count per selected well, including replicates, for volume estimates in Check inputs. One readable field per well supplies example dimensions. Plate Quality reports an error if no readable original HCS fields are available. Connect the original plate images and use the Objects connection to include object counts.

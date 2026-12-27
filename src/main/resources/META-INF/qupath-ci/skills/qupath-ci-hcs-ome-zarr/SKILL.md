@@ -33,3 +33,7 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 In HCS Plate settings, Plate overview loads thumbnails for the displayed replicate. Plate map uses teal for acquired wells, grey for missing data and a mint outline for selection. Select acquired replaces the selection with the displayed plate's acquired wells. The selection applies across replicates. Switching the displayed replicate does not replace the selection.
 
 HCS Plate Quality uses a system sans-serif font in its report and chart labels. The embedded viewer also styles older saved reports.
+
+## Workflow review in 0.1.21
+
+CI Workflow 0.1.45 uses the planned field count per selected well, including replicates, for volume estimates in Check inputs. One readable field per well supplies example dimensions. Plate Quality reports an error if no readable original HCS fields are available. Connect the original plate images and use the Objects connection to include object counts.

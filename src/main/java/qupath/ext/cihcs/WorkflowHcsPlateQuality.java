@@ -53,6 +53,8 @@ public final class WorkflowHcsPlateQuality {
             settings.getAsJsonArray("objectInputIds").forEach(id -> objectIds.add(id.getAsString()));
         int patch = patchSize(settings);
         var report = HcsQuality.entries(inputs, objectIds, patch, cancelled, progress);
+        if(report.fields().isEmpty())
+            throw new IllegalArgumentException("No readable HCS plate fields. Connect the original HCS Plate images or choose fields with a plate position.");
         HcsQualityReport.write(report, output, patch);
         var readable = new HashSet<String>();
         report.fields().forEach(field -> readable.add(field.imageId()));
